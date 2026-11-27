@@ -25,6 +25,11 @@ export default function MiraOrb({ onToggleConnect }: MiraOrbProps) {
     thinking: false,
     talking: false
   });
+  const [videoLoaded, setVideoLoaded] = useState({
+    idle: false,
+    thinking: false,
+    talking: false
+  });
 
   const handleIdleError = () => {
     if (videoSrcs.idle !== "./JUST WAITNG.mp4") {
@@ -80,6 +85,11 @@ export default function MiraOrb({ onToggleConnect }: MiraOrbProps) {
   // Sound reactive pulse factor
   const volumeScale = status === "speaking" ? miraVolume : inputVolume;
   const pulseFactor = 1 + volumeScale * 0.15;
+
+  const isActiveVideoReady =
+    (activeState === "IDLE" && videoLoaded.idle && !videoFailed.idle) ||
+    (activeState === "THINKING" && videoLoaded.thinking && !videoFailed.thinking) ||
+    (activeState === "TALKING" && videoLoaded.talking && !videoFailed.talking);
 
   return (
     <div 
@@ -146,16 +156,29 @@ export default function MiraOrb({ onToggleConnect }: MiraOrbProps) {
         {/* CHARACTER DISPLAY VIDEO STATE MACHINE ENGINE (STACKED OPACITY-BASED CROSSFADE) */}
         {/* Rendered fully transparently over the website background to prevent any background box or noise */}
         <div className="relative w-full h-full flex items-center justify-center bg-transparent overflow-hidden">
+
+          {/* Bundled portrait shown immediately while remote video streams load or when offline */}
+          <img
+            src={activeState === "TALKING" ? talkPortrait : idlePortrait}
+            alt="ARIA"
+            className="absolute top-0 left-1/2 w-[100%] h-[100%] object-contain select-none pointer-events-none transition-opacity duration-500 ease-in-out"
+            style={{
+              opacity: isActiveVideoReady ? 0 : 1,
+              transform: "translateX(-50%)",
+              filter: `brightness(${status === "disconnected" ? "0.75" : "1.1"}) contrast(1.08) saturate(1.15)`
+            }}
+          />
           
            {/* STATE 1: IDLE VIDEO STREAM */}
           <video
             ref={idleVideoRef}
-            id="global-screen-video"
             src={videoSrcs.idle}
+            onLoadedData={() => setVideoLoaded(prev => ({ ...prev, idle: true }))}
+            onPlaying={() => setVideoLoaded(prev => ({ ...prev, idle: true }))}
             onError={handleIdleError}
             className="absolute top-0 left-1/2 w-[138%] h-[138%] object-contain select-none pointer-events-none transition-all duration-700 ease-in-out bg-transparent"
             style={{ 
-               opacity: activeState === "IDLE" ? 1 : 0, 
+               opacity: activeState === "IDLE" && videoLoaded.idle && !videoFailed.idle ? 1 : 0, 
                transform: activeState === "IDLE" ? "translateX(-50%) scale(1.0)" : "translateX(-50%) scale(1.04)",
                transformOrigin: "top center",
                filter: `url(#remove-white-bg) brightness(${status === "disconnected" ? "0.6" : "1.2"}) contrast(1.15) saturate(1.22)`,
@@ -171,20 +194,19 @@ export default function MiraOrb({ onToggleConnect }: MiraOrbProps) {
           >
             {/* Direct nested fallbacks if browser refuses standard attributes */}
             <source src={videoSrcs.idle} type="video/mp4" />
-            <source src="/JUST WAITNG.mp4" type="video/mp4" />
-            <source src="JUST WAITNG.mp4" type="video/mp4" />
-            <source src="/assets/JUST WAITNG.mp4" type="video/mp4" />
+            <source src="./JUST WAITNG.mp4" type="video/mp4" />
           </video>
    
           {/* STATE 2: THINKING VIDEO STREAM */}
           <video
             ref={thinkingVideoRef}
-            id="global-screen-video"
             src={videoSrcs.thinking}
+            onLoadedData={() => setVideoLoaded(prev => ({ ...prev, thinking: true }))}
+            onPlaying={() => setVideoLoaded(prev => ({ ...prev, thinking: true }))}
             onError={handleThinkingError}
             className="absolute top-0 left-1/2 w-[138%] h-[138%] object-contain select-none pointer-events-none transition-all duration-700 ease-in-out bg-transparent"
             style={{ 
-               opacity: activeState === "THINKING" ? 1 : 0, 
+               opacity: activeState === "THINKING" && videoLoaded.thinking && !videoFailed.thinking ? 1 : 0, 
                transform: activeState === "THINKING" ? "translateX(-50%) scale(1.0)" : "translateX(-50%) scale(1.04)",
                transformOrigin: "top center",
                filter: "url(#remove-white-bg) brightness(1.2) contrast(1.15) saturate(1.22)",
@@ -199,20 +221,19 @@ export default function MiraOrb({ onToggleConnect }: MiraOrbProps) {
             preload="auto"
           >
             <source src={videoSrcs.thinking} type="video/mp4" />
-            <source src="/ANIMA GIRL THINKING.mp4" type="video/mp4" />
-            <source src="ANIMA GIRL THINKING.mp4" type="video/mp4" />
-            <source src="/assets/ANIMA GIRL THINKING.mp4" type="video/mp4" />
+            <source src="./ANIMA GIRL THINKING.mp4" type="video/mp4" />
           </video>
    
           {/* STATE 3: TALKING VIDEO STREAM */}
           <video
             ref={talkingVideoRef}
-            id="global-screen-video"
             src={videoSrcs.talking}
+            onLoadedData={() => setVideoLoaded(prev => ({ ...prev, talking: true }))}
+            onPlaying={() => setVideoLoaded(prev => ({ ...prev, talking: true }))}
             onError={handleTalkingError}
             className="absolute top-0 left-1/2 w-[142%] h-[142%] object-contain select-none pointer-events-none transition-all duration-700 ease-in-out bg-transparent"
             style={{ 
-               opacity: activeState === "TALKING" ? 1 : 0, 
+               opacity: activeState === "TALKING" && videoLoaded.talking && !videoFailed.talking ? 1 : 0, 
                transform: activeState === "TALKING" ? "translateX(-50%) scale(1.02)" : "translateX(-50%) scale(1.0)",
                transformOrigin: "top center",
                filter: "url(#remove-white-bg) brightness(1.22) contrast(1.15) saturate(1.28)",
@@ -229,21 +250,6 @@ export default function MiraOrb({ onToggleConnect }: MiraOrbProps) {
             <source src={videoSrcs.talking} type="video/mp4" />
             <source src="./ANIMA GIRL TAKING.mp4" type="video/mp4" />
           </video>
-
-          {/* Bundled portrait fallback when external video stream is unavailable offline */}
-          {((activeState === "IDLE" && videoFailed.idle) ||
-            (activeState === "THINKING" && videoFailed.thinking) ||
-            (activeState === "TALKING" && videoFailed.talking)) && (
-            <img
-              src={activeState === "TALKING" ? talkPortrait : idlePortrait}
-              alt="ARIA"
-              className="absolute top-0 left-1/2 w-[100%] h-[100%] object-contain select-none pointer-events-none transition-all duration-700 ease-in-out"
-              style={{
-                transform: "translateX(-50%)",
-                filter: `brightness(${status === "disconnected" ? "0.75" : "1.1"}) contrast(1.08) saturate(1.15)`
-              }}
-            />
-          )}
           
         </div>
       </motion.div>

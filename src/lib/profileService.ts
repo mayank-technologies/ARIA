@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { getFirestore, doc, setDoc, getDoc } from "firebase/firestore";
+import { getFirestore, doc, setDoc, getDoc, Firestore } from "firebase/firestore";
 import fbConfig from "../../firebase-applet-config.json";
 
 // --- FIRESTORE DIAGNOSTICS & SYSTEM TROUBLESHOOTING ---
@@ -49,9 +49,15 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 }
 
 
-// Initialize Firebase App
-const app = initializeApp(fbConfig);
-export const firestore = getFirestore(app, fbConfig.firestoreDatabaseId);
+// Initialize Firebase App safely so standalone/offline desktop launches never crash at import time
+let firestoreInstance: Firestore | null = null;
+try {
+  const app = initializeApp(fbConfig);
+  firestoreInstance = getFirestore(app, fbConfig.firestoreDatabaseId);
+} catch (err) {
+  console.warn("[Firestore] Safe fallback to local storage mode:", err);
+}
+export const firestore = firestoreInstance;
 
 export interface UserProfile {
   name: string;
@@ -188,15 +194,17 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
   await saveToIndexedDB("cached_profile", sanitizedProfile);
 
   // 3. Firestore save (non-fatal & bounded timeout if offline or unreachable in standalone desktop mode)
-  try {
-    const userDocRef = doc(firestore, "users", userId);
-    await Promise.race([
-      setDoc(userDocRef, sanitizedProfile),
-      new Promise<void>((resolve) => setTimeout(resolve, 2500))
-    ]);
-    console.log("[Firestore] Synced sanitized user profile document successfully.");
-  } catch (firestoreError) {
-    console.warn("[Firestore] Network sync skipped (local profile active):", firestoreError);
+  if (firestore) {
+    try {
+      const userDocRef = doc(firestore, "users", userId);
+      await Promise.race([
+        setDoc(userDocRef, sanitizedProfile),
+        new Promise<void>((resolve) => setTimeout(resolve, 2500))
+      ]);
+      console.log("[Firestore] Synced sanitized user profile document successfully.");
+    } catch (firestoreError) {
+      console.warn("[Firestore] Network sync skipped (local profile active):", firestoreError);
+    }
   }
 
   // 4. Update memory endpoint
@@ -230,30 +238,32 @@ export async function loadUserProfile(): Promise<UserProfile | null> {
 
   // Check Firestore with bounded timeout so offline/desktop launches never hang
   const userId = getOrCreateUserId();
-  try {
-    const userDocRef = doc(firestore, "users", userId);
-    const snap = await Promise.race([
-      getDoc(userDocRef),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))
-    ]);
-    if (snap && snap.exists()) {
-      const data = snap.data() as UserProfile;
-      const wakeWord = data.wakeWord || "Hey ARIA";
-      // Populate local caches
-      localStorage.setItem("mira_user_name", data.name);
-      localStorage.removeItem("mira_user_age");
-      localStorage.setItem("mira_user_gender", data.gender);
-      localStorage.setItem("mira_user_onboarding_completed", String(data.onboardingCompleted));
-      localStorage.setItem("mira_user_wake_word", wakeWord);
-      if (data.enableTypingMode !== undefined) {
-        localStorage.setItem("mira_user_enable_typing_mode", String(data.enableTypingMode));
+  if (firestore) {
+    try {
+      const userDocRef = doc(firestore, "users", userId);
+      const snap = await Promise.race([
+        getDoc(userDocRef),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))
+      ]);
+      if (snap && snap.exists()) {
+        const data = snap.data() as UserProfile;
+        const wakeWord = data.wakeWord || "Hey ARIA";
+        // Populate local caches
+        localStorage.setItem("mira_user_name", data.name);
+        localStorage.removeItem("mira_user_age");
+        localStorage.setItem("mira_user_gender", data.gender);
+        localStorage.setItem("mira_user_onboarding_completed", String(data.onboardingCompleted));
+        localStorage.setItem("mira_user_wake_word", wakeWord);
+        if (data.enableTypingMode !== undefined) {
+          localStorage.setItem("mira_user_enable_typing_mode", String(data.enableTypingMode));
+        }
+        const completeData = { ...data, wakeWord };
+        await saveToIndexedDB("cached_profile", completeData);
+        return completeData;
       }
-      const completeData = { ...data, wakeWord };
-      await saveToIndexedDB("cached_profile", completeData);
-      return completeData;
+    } catch (err) {
+      console.warn("[Firestore] Offline or unreachable, falling back to local onboarding:", err);
     }
-  } catch (err) {
-    console.warn("[Firestore] Offline or unreachable, falling back to local onboarding:", err);
   }
 
   return null;

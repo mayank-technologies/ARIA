@@ -3,13 +3,20 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-// Global error handlers for desktop renderer diagnostics (console only; never interrupts user UI)
+// Global error handlers for desktop renderer diagnostics (console only in dev; never interrupts user UI)
 if (typeof window !== 'undefined') {
+  const isBenignExtensionOrShimError = (msg?: string, source?: string): boolean => {
+    if (source && source.includes('chrome-extension:')) return true;
+    if (!msg) return false;
+    return (
+      msg.includes('chrome-extension:') ||
+      msg.includes('Cannot set property fetch') ||
+      msg.includes('which has only a getter')
+    );
+  };
+
   window.addEventListener('error', (event) => {
-    if (
-      (event.filename && event.filename.includes('chrome-extension:')) ||
-      (event.message && (event.message.includes('fetch') || event.message.includes('getter')))
-    ) {
+    if (isBenignExtensionOrShimError(event.message, event.filename)) {
       event.preventDefault();
       return;
     }
@@ -20,12 +27,15 @@ if (typeof window !== 'undefined') {
 
   window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason;
-    if (
-      reason &&
-      ((typeof reason === 'string' && (reason.includes('chrome-extension:') || reason.includes('fetch'))) ||
-        (reason.stack && (reason.stack.includes('chrome-extension:') || reason.stack.includes('fetch'))) ||
-        (reason.message && (reason.message.includes('fetch') || reason.message.includes('getter'))))
-    ) {
+    const reasonMsg =
+      typeof reason === 'string'
+        ? reason
+        : reason && typeof reason.message === 'string'
+        ? reason.message
+        : '';
+    const reasonStack = reason && typeof reason.stack === 'string' ? reason.stack : '';
+
+    if (isBenignExtensionOrShimError(reasonMsg, reasonStack)) {
       event.preventDefault();
       return;
     }

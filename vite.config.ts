@@ -1,12 +1,24 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, Plugin} from 'vite';
+
+function stripLocalCrossorigin(): Plugin {
+  return {
+    name: 'strip-local-crossorigin',
+    enforce: 'post',
+    transformIndexHtml(html) {
+      return html
+        .replace(/<script([^>]*)\scrossorigin(?=[\s>])/gi, '<script$1')
+        .replace(/<link([^>]*)\scrossorigin(?=[\s>])/gi, '<link$1');
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     base: './',
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), stripLocalCrossorigin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

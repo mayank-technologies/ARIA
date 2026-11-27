@@ -21,7 +21,29 @@ if (process.env.ARIA_USER_DATA_DIR) {
   }
 }
 
-const APP_VERSION = process.env.ARIA_VERSION || "2.0.0";
+function resolvePackageVersion(): string {
+  if (process.env.ARIA_VERSION) return process.env.ARIA_VERSION;
+  const pkgCandidates = [
+    path.join(process.cwd(), "package.json"),
+    path.join(__dirname, "..", "package.json"),
+    path.join(__dirname, "package.json")
+  ];
+  for (const p of pkgCandidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+        if (pkg && typeof pkg.version === "string" && pkg.version.trim()) {
+          return pkg.version.trim();
+        }
+      }
+    } catch {
+      // Ignore and try next candidate
+    }
+  }
+  return "1.0.0";
+}
+
+const APP_VERSION = resolvePackageVersion();
 const app = express();
 app.use(express.json());
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
@@ -869,8 +891,15 @@ function escapeHtmlSafe(str: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function ensureMemoriesStorage() {
+  if (!fs.existsSync(MEMORIES_DIR)) {
+    fs.mkdirSync(MEMORIES_DIR, { recursive: true });
+  }
+}
+
 function readMemories(): Memory[] {
   try {
+    ensureMemoriesStorage();
     if (!fs.existsSync(MEMORIES_FILE)) {
       fs.writeFileSync(MEMORIES_FILE, JSON.stringify([], null, 2));
       return [];
@@ -885,6 +914,7 @@ function readMemories(): Memory[] {
 
 function writeMemories(memories: Memory[]) {
   try {
+    ensureMemoriesStorage();
     fs.writeFileSync(MEMORIES_FILE, JSON.stringify(memories, null, 2));
   } catch (err) {
     console.error("[Memories] Error writing memories file:", err);
@@ -2134,9 +2164,12 @@ wss.on("connection", async (clientWs, req) => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY" || apiKey === "") {
     console.error("[Server WS] GEMINI_API_KEY is missing or invalid");
+    const helpMessage = process.env.ARIA_PACKAGED === "1"
+      ? "GEMINI_API_KEY is not configured. Set the GEMINI_API_KEY environment variable (or add it to your ARIA userData .env file) to enable live AI voice."
+      : "GEMINI_API_KEY is missing. Configure GEMINI_API_KEY in environment secrets or .env to start ARIA live voice.";
     clientWs.send(JSON.stringify({ 
       type: "error",
-      error: "GEMINI_API_KEY is missing. Please open 'Settings > Secrets' inside AI Studio and configure an active GEMINI_API_KEY to start using ARIA." 
+      error: helpMessage
     }));
     clientWs.close();
     return;
@@ -3110,9 +3143,10 @@ export function startApp(): Promise<{ port: number }> {
           console.warn("[Server] Vite middleware dynamic import warning:", e);
         }
       } else {
-        // Locate the compiled dist directory with fallback searches
+        // Locate the compiled dist directory with fallback searches (prefer unpacked OS files when packaged)
         const candidates = [
           process.env.ARIA_DIST_DIR || "",
+          process.resourcesPath ? path.join(process.resourcesPath, "app.asar.unpacked", "dist") : "",
           path.join(__dirname),
           path.join(process.cwd(), "dist"),
           path.join(__dirname, "..", "dist"),
@@ -3137,7 +3171,15 @@ export function startApp(): Promise<{ port: number }> {
           }
           const indexPath = path.join(distPath, "index.html");
           if (fs.existsSync(indexPath)) {
-            res.sendFile(indexPath);
+            res.sendFile(indexPath, (err) => {
+              if (err && !res.headersSent) {
+                try {
+                  res.type("html").send(fs.readFileSync(indexPath, "utf8"));
+                } catch {
+                  res.status(500).send("ARIA production assets unreadable.");
+                }
+              }
+            });
           } else {
             res.status(500).send("ARIA production assets missing.");
           }

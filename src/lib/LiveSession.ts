@@ -12,6 +12,7 @@ export class LiveSession {
   private player: AudioPlayer | null = null;
   private reconnectTimeout: NodeJS.Timeout | null = null;
   private isConnecting: boolean = false;
+  private hasFatalConfigError: boolean = false;
   private currentToolCallIdMap: Map<string, string> = new Map(); // name -> traceId
 
   constructor() {
@@ -30,6 +31,7 @@ export class LiveSession {
     if (this.ws || this.isConnecting) return;
     
     this.isConnecting = true;
+    this.hasFatalConfigError = false;
     useMiraStore.getState().setStatus("connecting");
     useMiraStore.getState().setError(null);
     useMiraStore.getState().clearTranscripts();
@@ -107,7 +109,13 @@ export class LiveSession {
         this.isConnecting = false;
         
         const wasDisconnectedByUser = (useMiraStore.getState().status === "disconnected");
+        const fatalErrorMsg = this.hasFatalConfigError ? useMiraStore.getState().errorMessage : null;
         this.disconnect();
+
+        if (fatalErrorMsg) {
+          useMiraStore.getState().setError(fatalErrorMsg);
+          return;
+        }
         
         // Reconnect if connection dropped unexpectedly without explicit action
         if (!wasDisconnectedByUser) {
@@ -514,9 +522,14 @@ export class LiveSession {
         break;
       }
         
-      case "error":
-        store.setError(msg.error);
+      case "error": {
+        const errMsg = typeof msg.error === "string" ? msg.error : "Voice bridge error occurred.";
+        if (errMsg.includes("GEMINI_API_KEY")) {
+          this.hasFatalConfigError = true;
+        }
+        store.setError(errMsg);
         break;
+      }
         
       default:
         console.warn("[LiveSession] Received unknown message packet:", msg);

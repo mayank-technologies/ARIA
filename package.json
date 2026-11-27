@@ -1,7 +1,7 @@
 {
   "name": "mira-desktop-assistant",
   "private": true,
-  "version": "2.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "main.cjs",
   "scripts": {
@@ -94,6 +94,11 @@
       "title": "ARIA ${version}",
       "artifactName": "ARIA-${version}.${ext}"
     },
+    "asar": true,
+    "asarUnpack": [
+      "dist/**/*",
+      "assets/**/*"
+    ],
     "files": [
       "dist/**/*",
       "main.cjs",

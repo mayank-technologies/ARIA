@@ -9,7 +9,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import { AriaDesktopBridge, DesktopPlatform } from "./types";
 
 const platform: DesktopPlatform = (process.platform as DesktopPlatform) || "win32";
-const resolvedVersion = process.env.ARIA_VERSION || "2.0.0";
+const resolvedVersion = process.env.ARIA_VERSION || "1.0.0";
 
 const bridge: AriaDesktopBridge = {
   isDesktop: true,

@@ -102,7 +102,7 @@ export abstract class DesktopController {
   /**
    * System telemetry & specs
    */
-  async getSystemInfo(appVersion: string = "2.0.0"): Promise<DesktopSystemInfo> {
+  async getSystemInfo(appVersion: string = "1.0.0"): Promise<DesktopSystemInfo> {
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const usedMemPercent = Math.round(((totalMem - freeMem) / totalMem) * 100);

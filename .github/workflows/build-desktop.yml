@@ -1,4 +1,4 @@
-name: Build ARIA Desktop v2.0.0 (Windows & macOS)
+name: Build ARIA Desktop v1.0.0 (Windows & macOS)
 
 on:
   push:
@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release Tag (e.g. v2.0.0)'
+        description: 'Release Tag (e.g. v1.0.0)'
         required: false
-        default: 'v2.0.0'
+        default: 'v1.0.0'
 
 permissions:
   contents: write
@@ -46,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Windows Installer & Packaged Runtime
+      - name: Verify Windows Installer, Packaged Server & UI Smoke Launch
         shell: pwsh
         run: |
           $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
@@ -54,6 +54,7 @@ jobs:
           $installer = "dist-desktop/ARIA-Setup-$version.exe"
           $unpackedExe = "dist-desktop/win-unpacked/ARIA.exe"
           $asarFile = "dist-desktop/win-unpacked/resources/app.asar"
+          $unpackedIndex = "dist-desktop/win-unpacked/resources/app.asar.unpacked/dist/index.html"
 
           if (-not (Test-Path $installer)) {
             throw "Missing Windows installer: $installer"
@@ -68,10 +69,13 @@ jobs:
           if (-not (Test-Path $asarFile)) {
             throw "Missing packaged resources/app.asar: $asarFile"
           }
+          if (-not (Test-Path $unpackedIndex)) {
+            throw "Missing unpacked frontend bundle: $unpackedIndex"
+          }
 
-          Write-Host "Verified $installer ($size bytes) and unpacked app bundle."
+          Write-Host "Verified $installer ($size bytes), unpacked ARIA.exe, app.asar, and unpacked dist/index.html."
 
-          # Verify embedded production server & frontend rendering output
+          # 1. Verify embedded production server & frontend asset serving
           $env:NODE_ENV = "production"
           $env:ARIA_PACKAGED = "1"
           $env:PORT = "3456"
@@ -95,12 +99,23 @@ jobs:
             if ($html -notmatch '<div id="root">' -or $html -notmatch 'assets/') {
               throw "Production HTML missing root mount or asset references"
             }
+            if ($html -match 'crossorigin') {
+              throw "Production HTML still contains crossorigin attribute which breaks file:// fallback"
+            }
             Write-Host "Verified packaged server /api/health (v$version) and frontend entry HTML."
           } finally {
             if ($serverProc -and -not $serverProc.HasExited) {
               Stop-Process -Id $serverProc.Id -Force
             }
           }
+
+          # 2. Launch actual packaged ARIA.exe in automated smoke-test mode to verify React mounts (no black screen)
+          $env:ARIA_SMOKE_TEST = "1"
+          $smokeProc = Start-Process -FilePath $unpackedExe -ArgumentList "--smoke-test" -PassThru -Wait
+          if ($smokeProc.ExitCode -ne 0) {
+            throw "Packaged ARIA.exe smoke test failed with exit code $($smokeProc.ExitCode)"
+          }
+          Write-Host "Verified packaged Windows ARIA.exe rendered React root and styles cleanly (exit 0)."
 
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4
@@ -135,7 +150,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify macOS DMG & Application Bundle
+      - name: Verify macOS DMG, App Bundle & Smoke Launch
         run: |
           VERSION=$(node -p "require('./package.json').version")
           DMG_PATH="dist-desktop/ARIA-${VERSION}.dmg"
@@ -157,10 +172,14 @@ jobs:
           APP_DIR="$MOUNT_DIR/ARIA.app"
           PLIST="$APP_DIR/Contents/Info.plist"
           ASAR="$APP_DIR/Contents/Resources/app.asar"
+          UNPACKED_HTML="$APP_DIR/Contents/Resources/app.asar.unpacked/dist/index.html"
+          MAC_BIN="$APP_DIR/Contents/MacOS/ARIA"
 
           test -d "$APP_DIR"
           test -f "$PLIST"
           test -f "$ASAR"
+          test -f "$UNPACKED_HTML"
+          test -x "$MAC_BIN"
 
           BUNDLE_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
           MIC_DESC=$(/usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$PLIST")
@@ -173,7 +192,7 @@ jobs:
             exit 1
           fi
 
-          echo "Verified $DMG_PATH ($DMG_SIZE bytes), ARIA.app v$BUNDLE_VER, Info.plist permissions, and app.asar."
+          echo "Verified $DMG_PATH ($DMG_SIZE bytes), ARIA.app v$BUNDLE_VER, Info.plist permissions, app.asar, and unpacked dist/index.html."
 
           # Verify embedded production server & frontend entry HTML
           NODE_ENV=production ARIA_PACKAGED=1 PORT=3457 node -e "
@@ -183,10 +202,15 @@ jobs:
               const html = await fetch('http://127.0.0.1:' + port + '/').then(r => r.text());
               if (h.status !== 'ok' || h.version !== '${VERSION}') process.exit(1);
               if (!html.includes('<div id=\"root\">') || !html.includes('assets/')) process.exit(1);
+              if (html.includes('crossorigin')) process.exit(1);
               console.log('Verified packaged macOS server health v' + h.version);
               process.exit(0);
             }).catch(err => { console.error(err); process.exit(1); });
           "
+
+          # Run packaged macOS binary smoke test from mounted DMG
+          ARIA_SMOKE_TEST=1 "$MAC_BIN" --smoke-test
+          echo "Verified packaged macOS ARIA.app rendered React root cleanly."
 
       - name: Upload macOS DMG Artifact
         uses: actions/upload-artifact@v4
@@ -196,7 +220,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Create GitHub Release & Publish Installers
+    name: Publish ARIA Desktop v1.0.0 GitHub Release
     needs: [windows-build, macos-build]
     if: ${{ always() && needs.windows-build.result == 'success' && needs.macos-build.result == 'success' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
@@ -260,10 +284,10 @@ jobs:
           OLD_TAGS=$(gh release list --limit 30 --json tagName,name --jq ".[] | select(.tagName != \"${TARGET_TAG}\") | .tagName" || true)
           for OLD_TAG in $OLD_TAGS; do
             echo "Deleting superseded ARIA desktop release and tag: ${OLD_TAG}"
-            gh release delete "$OLD_TAG" --cleanup-tag --yes || true
+            gh release delete "$OLD_TAG" --cleanup-tag --yes
           done
 
-      - name: Publish ARIA Desktop v2.0.0 Release
+      - name: Publish ARIA Desktop v1.0.0 Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.verify_assets.outputs.TAG_NAME }}
@@ -274,18 +298,17 @@ jobs:
           body: |
             ## ARIA Desktop v${{ steps.verify_assets.outputs.PKG_VERSION }}
 
-            ARIA Desktop v${{ steps.verify_assets.outputs.PKG_VERSION }} resolves the packaged production black-screen issue and delivers updated native desktop installers for **Windows** and **macOS**.
+            ARIA Desktop v${{ steps.verify_assets.outputs.PKG_VERSION }} resolves the Windows packaged black-screen bug and delivers production desktop installers for **Windows** and **macOS**.
 
-            ### What's New in v${{ steps.verify_assets.outputs.PKG_VERSION }}
-            - **Packaged Production Renderer Fix**: Embedded Express server now runs deterministically in production mode inside the desktop app with proper static asset serving, writable OS userData storage, and ephemeral port fallback.
-            - **Desktop System Permissions & Media Capture**: Configured microphone, geolocation, clipboard, and desktop screen-capture handlers for real-time voice and screen sharing.
-            - **Offline & Startup Resilience**: Non-blocking initialization fallback ensures the ARIA orb and workspace render immediately even when offline or without cloud state.
-            - **Cross-Platform Installers**: Native Windows NSIS installer (`ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe`) and macOS DMG (`ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg`) with matching icons and metadata.
+            ### What Was Fixed & Upgraded in v${{ steps.verify_assets.outputs.PKG_VERSION }}
+            - **Packaged Black-Screen Resolution**: Unpacked `dist/` and `assets/` alongside `app.asar`, removed Chromium `file://` CORS-blocking `crossorigin` attributes from bundled HTML, guarded Firebase/storage startup initialization, eliminated silent WebSocket reconnect loops on missing API keys, and added embedded `dist/server.cjs` deterministic boot + `ready-to-show` / local `dist/index.html` fallback.
+            - **Native Desktop Controls**: Preserved Windows & macOS system control (apps, websites, Wi-Fi, system volume/mute, power status, lock/sleep, confirmed restart/shutdown, notifications, screen capture, and microphone).
+            - **Existing UI & Features Preserved**: Full ARIA voice orb, wake word, STT/TTS, Gemini Live, YouTube, Weather, long-term memory, built-in browser, and widgets remain intact.
 
-            ### Downloads
-            - **Windows (x64)**: `ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe` — Run the installer to install ARIA with Desktop & Start Menu shortcuts.
-            - **macOS (Apple Silicon / Intel)**: `ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg` — Open the DMG and drag **ARIA** into **Applications**.
-              - *Note*: If the DMG is built unsigned, macOS Gatekeeper may show an unidentified developer prompt on first launch; right-click **ARIA.app** in Applications and choose **Open** (or allow it in **System Settings -> Privacy & Security**).
+            ### Downloads & Installation
+            - **Windows (`ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe`)**: Download and run the NSIS installer. Creates Desktop and Start Menu shortcuts and supports standard Windows uninstallation.
+            - **macOS (`ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg`)**: Open the DMG and drag **ARIA** into **Applications**.
+              - **Important Security Notice**: This macOS build is **unsigned** (no Apple Developer signing or notarization credentials configured). On first launch, macOS Gatekeeper may display an unidentified developer warning; right-click **ARIA.app** in **Applications** and choose **Open**, or allow it under **System Settings → Privacy & Security**.
           files: |
             final-release-assets/ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe
             final-release-assets/ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg
@@ -305,4 +328,4 @@ jobs:
 
           echo "$ASSETS_JSON" | grep -qx "$WIN_ASSET"
           echo "$ASSETS_JSON" | grep -qx "$MAC_ASSET"
-          echo "Verified both release assets exist on GitHub Release $TAG_NAME."
+          echo "Verified both release assets exist and are downloadable on GitHub Release $TAG_NAME."

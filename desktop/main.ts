@@ -16,8 +16,22 @@ let tray: Tray | null = null;
 let serverProcess: ChildProcess | null = null;
 let activeServerPort = 3000;
 const isDev = !app.isPackaged;
-const appVersion = app.getVersion() || "2.0.0";
+const isSmokeTest = process.env.ARIA_SMOKE_TEST === "1" || process.argv.includes("--smoke-test");
+const appVersion = app.getVersion() || "1.0.0";
 process.env.ARIA_VERSION = appVersion;
+
+function writeDesktopLog(level: "INFO" | "ERROR", message: string, details?: unknown) {
+  try {
+    const logsDir = path.join(app.getPath("userData"), "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const line = `[${new Date().toISOString()}] [${level}] ${message}${
+      details !== undefined ? " " + (details instanceof Error ? details.stack || details.message : String(details)) : ""
+    }\n`;
+    fs.appendFileSync(path.join(logsDir, "desktop.log"), line, "utf8");
+  } catch {
+    // Non-fatal
+  }
+}
 
 // Ensure single instance lock
 const gotTheLock = app.requestSingleInstanceLock();
@@ -60,6 +74,8 @@ function loadWindowState(): WindowState {
 
 function saveWindowState(win: BrowserWindow) {
   try {
+    const stateFile = getWindowStatePath();
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     const isMaximized = win.isMaximized();
     if (!isMaximized) {
       const bounds = win.getBounds();
@@ -70,13 +86,13 @@ function saveWindowState(win: BrowserWindow) {
         y: bounds.y,
         isMaximized: false
       };
-      fs.writeFileSync(getWindowStatePath(), JSON.stringify(state, null, 2), "utf8");
+      fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), "utf8");
     } else {
       const state: WindowState = {
         ...loadWindowState(),
         isMaximized: true
       };
-      fs.writeFileSync(getWindowStatePath(), JSON.stringify(state, null, 2), "utf8");
+      fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), "utf8");
     }
   } catch (e) {
     // Non-fatal
@@ -90,6 +106,11 @@ async function startBackendServer(): Promise<number> {
   console.log("[Electron] Initializing ARIA backend server...");
 
   const userDataDir = app.getPath("userData");
+  try {
+    fs.mkdirSync(userDataDir, { recursive: true });
+  } catch {
+    // Non-fatal
+  }
   process.env.ARIA_USER_DATA_DIR = userDataDir;
   process.env.ARIA_VERSION = appVersion;
 
@@ -113,11 +134,12 @@ async function startBackendServer(): Promise<number> {
     }
     return 3000;
   } else {
-    // CRITICAL FIX: Explicitly force production mode and pass packaged asset/data paths
+    // Explicitly force production mode and pass unpacked/packaged asset & data paths
     process.env.NODE_ENV = "production";
     process.env.ARIA_PACKAGED = "1";
 
     const candidateDistDirs = [
+      path.join(process.resourcesPath || "", "app.asar.unpacked", "dist"),
       path.join(app.getAppPath(), "dist"),
       path.join(__dirname, ".."),
       path.join(process.resourcesPath || "", "app.asar", "dist"),
@@ -132,6 +154,7 @@ async function startBackendServer(): Promise<number> {
 
     // In production, execute the server bundle directly using Electron's built-in Node runtime
     const candidatePaths = [
+      path.join(process.resourcesPath || "", "app.asar.unpacked", "dist", "server.cjs"),
       path.join(__dirname, "..", "server.cjs"),
       path.join(__dirname, "server.cjs"),
       path.join(app.getAppPath(), "dist", "server.cjs"),
@@ -145,21 +168,23 @@ async function startBackendServer(): Promise<number> {
           const serverModule = require(serverPath);
           if (serverModule && typeof serverModule.startApp === "function") {
             const info = await serverModule.startApp();
-            if (info && typeof info.port === "number") {
+            if (info && typeof info.port === "number" && info.port > 0) {
               activeServerPort = info.port;
               console.log(`[Electron] Embedded server ready on port ${activeServerPort}`);
+              writeDesktopLog("INFO", `Embedded server ready on port ${activeServerPort} (dist=${process.env.ARIA_DIST_DIR || "auto"})`);
               return activeServerPort;
             }
           }
-          return activeServerPort;
         } catch (err) {
           console.error(`[Electron] Error loading server from ${serverPath}:`, err);
+          writeDesktopLog("ERROR", `Failed booting embedded server from ${serverPath}`, err);
         }
       }
     }
 
-    console.warn("[Electron] Warning: Could not locate compiled server.cjs in expected paths.");
-    return activeServerPort;
+    console.warn("[Electron] Could not start embedded server; falling back to local static renderer.");
+    writeDesktopLog("ERROR", "Embedded server unavailable; falling back to local dist/index.html.");
+    return 0;
   }
 }
 
@@ -255,11 +280,14 @@ function configureApplicationMenu() {
 /**
  * Resolve bundled icon path across dev and packaged builds
  */
-function resolveAssetIconPath(): string {
+function resolveAssetIconPath(preferIcoOnWindows: boolean = true): string {
+  const iconFile = preferIcoOnWindows && process.platform === "win32" ? "icon.ico" : "icon.png";
   const candidates = [
-    path.join(app.getAppPath(), "assets", "icon.png"),
-    path.join(__dirname, "..", "..", "assets", "icon.png"),
-    path.join(process.resourcesPath || "", "assets", "icon.png")
+    path.join(process.resourcesPath || "", "app.asar.unpacked", "assets", iconFile),
+    path.join(process.resourcesPath || "", "assets", iconFile),
+    path.join(app.getAppPath(), "assets", iconFile),
+    path.join(__dirname, "..", "..", "assets", iconFile),
+    path.join(app.getAppPath(), "assets", "icon.png")
   ];
   for (const p of candidates) {
     if (p && fs.existsSync(p)) return p;
@@ -271,9 +299,9 @@ function resolveAssetIconPath(): string {
  * Create Cross-Platform System Tray
  */
 function createSystemTray() {
-  if (tray) return;
+  if (tray || isSmokeTest) return;
 
-  const iconPath = resolveAssetIconPath();
+  const iconPath = resolveAssetIconPath(false);
   let trayIcon = nativeImage.createFromPath(iconPath);
   if (trayIcon.isEmpty()) {
     trayIcon = nativeImage.createEmpty();
@@ -340,6 +368,7 @@ function createMainWindow(port: number = activeServerPort) {
   const windowState = loadWindowState();
 
   const preloadCandidates = [
+    path.join(process.resourcesPath || "", "app.asar.unpacked", "dist", "desktop", "preload.cjs"),
     path.join(__dirname, "preload.cjs"),
     path.join(app.getAppPath(), "dist", "desktop", "preload.cjs"),
     path.join(__dirname, "..", "desktop", "preload.cjs"),
@@ -347,7 +376,7 @@ function createMainWindow(port: number = activeServerPort) {
   ];
   const activePreload = preloadCandidates.find((p) => fs.existsSync(p)) || preloadCandidates[0];
 
-  const iconPath = resolveAssetIconPath();
+  const iconPath = resolveAssetIconPath(true);
 
   mainWindow = new BrowserWindow({
     width: windowState.width,
@@ -356,6 +385,7 @@ function createMainWindow(port: number = activeServerPort) {
     y: windowState.y,
     minWidth: 980,
     minHeight: 680,
+    show: false,
     title: "ARIA AI Assistant",
     backgroundColor: "#07080d",
     autoHideMenuBar: true,
@@ -369,17 +399,64 @@ function createMainWindow(port: number = activeServerPort) {
     }
   });
 
-  if (windowState.isMaximized) {
-    mainWindow.maximize();
-  }
+  let windowShown = false;
+  const revealWindow = () => {
+    if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    windowShown = true;
+    if (windowState.isMaximized) {
+      mainWindow.maximize();
+    }
+    if (!isSmokeTest) {
+      mainWindow.show();
+    }
+  };
 
-  // Diagnostic logging for renderer debugging (stdout only; never exposed in user UI)
-  mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
-    console.error(`[Electron] Renderer failed to load: ${errorDescription} (${errorCode}) at ${validatedURL}`);
+  mainWindow.once("ready-to-show", revealWindow);
+  const showFailsafe = setTimeout(revealWindow, 2500);
+
+  let fallbackLoaded = false;
+  const loadLocalDistFallback = () => {
+    if (fallbackLoaded || !mainWindow || mainWindow.isDestroyed()) return;
+    fallbackLoaded = true;
+    const fallbackCandidates = [
+      process.env.ARIA_DIST_DIR ? path.join(process.env.ARIA_DIST_DIR, "index.html") : "",
+      path.join(process.resourcesPath || "", "app.asar.unpacked", "dist", "index.html"),
+      path.join(app.getAppPath(), "dist", "index.html"),
+      path.join(__dirname, "..", "index.html")
+    ].filter(Boolean);
+
+    for (const fallbackDistIndex of fallbackCandidates) {
+      if (fs.existsSync(fallbackDistIndex)) {
+        console.log(`[Electron] Loading local production bundle fallback: ${fallbackDistIndex}`);
+        mainWindow.loadFile(fallbackDistIndex).catch((loadErr) => {
+          console.error("[Electron] Fallback local file load failed:", loadErr);
+          writeDesktopLog("ERROR", `Fallback local file load failed (${fallbackDistIndex})`, loadErr);
+        });
+        return;
+      }
+    }
+    writeDesktopLog("ERROR", "No fallback dist/index.html found in packaged resources.");
+  };
+
+  // Diagnostic logging for renderer failures (dev stdout + silent userData log; never exposed in user UI)
+  mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (errorCode === -3) return; // Ignore benign aborted navigations
+    const msg = `Renderer failed to load: ${errorDescription} (${errorCode}) at ${validatedURL} (mainFrame=${isMainFrame})`;
+    console.error(`[Electron] ${msg}`);
+    writeDesktopLog("ERROR", msg);
+    if (isMainFrame && !fallbackLoaded) {
+      loadLocalDistFallback();
+    }
   });
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
-    console.error(`[Electron] Renderer process gone: ${details.reason} (exitCode=${details.exitCode})`);
+    const msg = `Renderer process gone: ${details.reason} (exitCode=${details.exitCode})`;
+    console.error(`[Electron] ${msg}`);
+    writeDesktopLog("ERROR", msg);
+  });
+
+  mainWindow.on("unresponsive", () => {
+    writeDesktopLog("ERROR", "Main BrowserWindow became unresponsive.");
   });
 
   if (isDev || process.env.ARIA_DEBUG === "1") {
@@ -388,33 +465,77 @@ function createMainWindow(port: number = activeServerPort) {
     });
   }
 
-  // Load URL via 127.0.0.1 to avoid Windows IPv4/IPv6 localhost mismatch
-  const targetUrl = `http://127.0.0.1:${port}`;
-  const tryLoad = (attemptsLeft = 25) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.loadURL(targetUrl).catch((err) => {
-      if (attemptsLeft > 0) {
-        console.log(`[Electron] Connecting to ARIA core at ${targetUrl}... (${attemptsLeft} retries remaining)`);
-        setTimeout(() => tryLoad(attemptsLeft - 1), 300);
-      } else {
-        console.error("[Electron] Failed to connect to server after all attempts. Falling back to local dist files:", err);
-        const fallbackCandidates = [
-          process.env.ARIA_DIST_DIR ? path.join(process.env.ARIA_DIST_DIR, "index.html") : "",
-          path.join(app.getAppPath(), "dist", "index.html")
-        ].filter(Boolean);
-        for (const fallbackDistIndex of fallbackCandidates) {
-          if (fs.existsSync(fallbackDistIndex)) {
-            mainWindow?.loadFile(fallbackDistIndex).catch((loadErr) => {
-              console.error("[Electron] Fallback local file load also failed:", loadErr);
-            });
-            break;
-          }
+  // Verify React mounted cleanly during CI packaged smoke-test runs
+  if (isSmokeTest) {
+    const smokeErrors: string[] = [];
+    mainWindow.webContents.on("did-fail-load", (_e, code, desc, url, isMain) => {
+      if (isMain && code !== -3) smokeErrors.push(`did-fail-load:${code}:${desc}:${url}`);
+    });
+    mainWindow.webContents.on("render-process-gone", (_e, details) => {
+      smokeErrors.push(`render-process-gone:${details.reason}`);
+    });
+    mainWindow.webContents.on("did-finish-load", async () => {
+      try {
+        // Wait briefly for React root mount & initial render tick
+        await new Promise((r) => setTimeout(r, 1500));
+        const check = await mainWindow?.webContents.executeJavaScript(`
+          (() => {
+            const root = document.getElementById('root');
+            const rootHtmlLen = root ? root.innerHTML.trim().length : 0;
+            const rootChildren = root ? root.children.length : 0;
+            const styleSheets = document.styleSheets ? document.styleSheets.length : 0;
+            const bodyBg = window.getComputedStyle(document.body).backgroundColor;
+            const hasDesktopBridge = typeof window.ariaDesktop === 'object' && window.ariaDesktop.isDesktop === true;
+            return {
+              title: document.title,
+              url: window.location.href,
+              rootChildren,
+              rootHtmlLen,
+              styleSheets,
+              bodyBg,
+              hasDesktopBridge
+            };
+          })()
+        `);
+        console.log("[SmokeTest] Renderer DOM check:", JSON.stringify(check));
+        if (!check || check.rootChildren === 0 || check.rootHtmlLen === 0 || smokeErrors.length > 0) {
+          console.error("[SmokeTest] FAILED:", { check, smokeErrors });
+          app.exit(1);
+        } else {
+          console.log("[SmokeTest] PASSED: ARIA UI rendered cleanly without black screen.");
+          app.exit(0);
         }
+      } catch (err) {
+        console.error("[SmokeTest] Evaluation failed:", err);
+        app.exit(1);
       }
     });
-  };
+    setTimeout(() => {
+      console.error("[SmokeTest] Timed out waiting for ARIA UI render.");
+      app.exit(1);
+    }, 25000);
+  }
 
-  setTimeout(() => tryLoad(), 100);
+  // Load URL via 127.0.0.1 to avoid Windows IPv4/IPv6 localhost mismatch
+  if (port > 0) {
+    const targetUrl = `http://127.0.0.1:${port}`;
+    const tryLoad = (attemptsLeft = 15) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.loadURL(targetUrl).catch((err) => {
+        if (attemptsLeft > 0) {
+          console.log(`[Electron] Connecting to ARIA core at ${targetUrl}... (${attemptsLeft} retries remaining)`);
+          setTimeout(() => tryLoad(attemptsLeft - 1), 250);
+        } else {
+          console.error("[Electron] Failed to connect to server after retries. Loading local dist fallback:", err);
+          writeDesktopLog("ERROR", "Server HTTP loadURL failed after retries", err);
+          loadLocalDistFallback();
+        }
+      });
+    };
+    tryLoad();
+  } else {
+    loadLocalDistFallback();
+  }
 
   mainWindow.on("resize", () => {
     if (mainWindow) saveWindowState(mainWindow);
@@ -425,10 +546,12 @@ function createMainWindow(port: number = activeServerPort) {
   });
 
   mainWindow.on("close", () => {
+    clearTimeout(showFailsafe);
     if (mainWindow) saveWindowState(mainWindow);
   });
 
   mainWindow.on("closed", () => {
+    clearTimeout(showFailsafe);
     mainWindow = null;
   });
 
