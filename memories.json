@@ -1,0 +1,90 @@
+[
+  {
+    "id": "zvd8zs",
+    "key": "User Name",
+    "content": "My name is Mayank",
+    "category": "fact",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": false,
+    "tags": [],
+    "timestamp": 1795771998990,
+    "updatedAt": 1795771998990
+  },
+  {
+    "id": "en9zzu",
+    "key": "User Gender",
+    "content": "My gender is male",
+    "category": "fact",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": false,
+    "tags": [],
+    "timestamp": 1795771999091,
+    "updatedAt": 1795771999091
+  },
+  {
+    "id": "vivvf",
+    "key": "Custom Wake Word",
+    "content": "My custom wake word / trigger phrase is \"Hey ARIA\"",
+    "category": "fact",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": false,
+    "tags": [],
+    "timestamp": 1795771999179,
+    "updatedAt": 1795771999179
+  },
+  {
+    "id": "41jpt9ot",
+    "key": "_test_pref",
+    "content": "likes espresso",
+    "category": "preference",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": true,
+    "supersededBy": "c86wgih4",
+    "tags": [],
+    "timestamp": 1795775259050,
+    "updatedAt": 1795775259128
+  },
+  {
+    "id": "ai778cay",
+    "key": "_verify_pref",
+    "content": "Blue",
+    "category": "preference",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": true,
+    "supersededBy": "3nqkajxx",
+    "tags": [],
+    "timestamp": 1795775425571,
+    "updatedAt": 1795775425575
+  },
+  {
+    "id": "obnokk2f",
+    "key": "_verify_pref",
+    "content": "Blue",
+    "category": "preference",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": true,
+    "supersededBy": "hurmphc1",
+    "tags": [],
+    "timestamp": 1795775444819,
+    "updatedAt": 1795775444825
+  },
+  {
+    "id": "6d505ej9",
+    "key": "_verify_pref",
+    "content": "Blue",
+    "category": "preference",
+    "importance": 3,
+    "autoExtracted": false,
+    "superseded": true,
+    "supersededBy": "7zeg0lyx",
+    "tags": [],
+    "timestamp": 1795775545443,
+    "updatedAt": 1795775545465
+  }
+]

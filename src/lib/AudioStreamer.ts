@@ -6,9 +6,31 @@ export class AudioStreamer {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private processorNode: ScriptProcessorNode | null = null;
   private onAudioChunkCallback: ((base64Data: string) => void) | null = null;
+  private onSpeechDetectedCallback: ((rms: number) => void) | null = null;
 
-  constructor(onAudioChunk: (base64Data: string) => void) {
+  // Adaptive ambient calibration state
+  private calibrationSamples: number[] = [];
+  private isCalibrating = true;
+  private noiseFloor = 0.012;
+  private consecutiveSpeechFrames = 0;
+  private lastBargeInSentAt = 0;
+
+  constructor(
+    onAudioChunk: (base64Data: string) => void,
+    onSpeechDetected?: (rms: number) => void
+  ) {
     this.onAudioChunkCallback = onAudioChunk;
+    this.onSpeechDetectedCallback = onSpeechDetected || null;
+  }
+
+  /**
+   * Explicitly triggers fresh ambient mic calibration (called on connect or user request)
+   */
+  recalibrate() {
+    this.calibrationSamples = [];
+    this.isCalibrating = true;
+    this.noiseFloor = 0.012;
+    useMiraStore.getState().setVoiceTelemetry({ micCalibrating: true, noiseFloor: this.noiseFloor });
   }
 
   /**
@@ -16,7 +38,6 @@ export class AudioStreamer {
    */
   async start() {
     try {
-      // 1. Request microphone permissions
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -25,36 +46,72 @@ export class AudioStreamer {
         },
       });
 
-      // 2. Initialize AudioContext at 16000Hz (downsampling requested natively)
       this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({
         sampleRate: 16000,
       });
 
       this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
-      
-      // Creating ScriptProcessor with low latency 512 buffer length (~32ms chunks)
       this.processorNode = this.audioContext.createScriptProcessor(512, 1, 1);
-      
+      this.recalibrate();
+
       this.processorNode.onaudioprocess = (e) => {
-        const isMuted = useMiraStore.getState().isMuted;
-        if (isMuted) {
-          useMiraStore.getState().setInputVolume(0);
+        const store = useMiraStore.getState();
+        if (store.isMuted) {
+          store.setInputVolume(0);
+          store.setVoiceTelemetry({ voiceActivity: false });
+          this.consecutiveSpeechFrames = 0;
           return;
         }
 
-        const inputChannel = e.inputBuffer.getChannelData(0); // Float32Array of samples
-        
-        // Compute volume energy (RMS) for user mic wave animations
+        const inputChannel = e.inputBuffer.getChannelData(0);
         let sum = 0;
         for (let i = 0; i < inputChannel.length; i++) {
           sum += inputChannel[i] * inputChannel[i];
         }
         const rms = Math.sqrt(sum / inputChannel.length);
-        
-        // Expose to state, normalized for aesthetics (scale slightly)
-        useMiraStore.getState().setInputVolume(Math.min(1, rms * 4));
 
-        // Convert down-sampled Float32 to Int16 PCM
+        // Adaptive noise floor calibration (~45 frames ≈ 1.4s baseline)
+        if (this.isCalibrating) {
+          this.calibrationSamples.push(rms);
+          if (this.calibrationSamples.length >= 45) {
+            const sorted = [...this.calibrationSamples].sort((a, b) => a - b);
+            const median = sorted[Math.floor(sorted.length * 0.6)];
+            this.noiseFloor = Math.max(0.008, Math.min(0.08, median * 1.15));
+            this.isCalibrating = false;
+            store.setVoiceTelemetry({ micCalibrating: false, noiseFloor: this.noiseFloor });
+          }
+        } else if (rms < this.noiseFloor * 1.8) {
+          // Slow continuous floor drift tracking during ambient silence
+          this.noiseFloor = this.noiseFloor * 0.985 + Math.max(0.008, rms) * 0.015;
+        }
+
+        const speechThreshold = Math.max(0.024, this.noiseFloor * 2.8);
+        const isSpeechFrame = rms > speechThreshold;
+
+        if (isSpeechFrame) {
+          this.consecutiveSpeechFrames += 1;
+        } else {
+          this.consecutiveSpeechFrames = 0;
+        }
+
+        const voiceActive = this.consecutiveSpeechFrames >= 2;
+        if (store.voiceActivity !== voiceActive) {
+          store.setVoiceTelemetry({ voiceActivity: voiceActive, noiseFloor: this.noiseFloor });
+        }
+
+        // Sustained speech onset while assistant is speaking -> trigger natural barge-in
+        const now = Date.now();
+        if (
+          this.consecutiveSpeechFrames >= 3 &&
+          this.onSpeechDetectedCallback &&
+          now - this.lastBargeInSentAt > 450
+        ) {
+          this.lastBargeInSentAt = now;
+          this.onSpeechDetectedCallback(rms);
+        }
+
+        store.setInputVolume(Math.min(1, rms * 4));
+
         const pcmBuffer = this.float32ToPCM16(inputChannel);
         const base64Audio = this.arrayBufferToBase64(pcmBuffer);
 
@@ -63,11 +120,10 @@ export class AudioStreamer {
         }
       };
 
-      // Connect nodes
       this.sourceNode.connect(this.processorNode);
       this.processorNode.connect(this.audioContext.destination);
 
-      console.log("[AudioStreamer] Microphone streaming capture started at 16kHz");
+      console.log("[AudioStreamer] Microphone streaming capture started at 16kHz with adaptive calibration");
     } catch (err) {
       console.error("[AudioStreamer] Failed to start microphone capture:", err);
       throw err;
@@ -95,28 +151,23 @@ export class AudioStreamer {
       this.audioContext.close();
       this.audioContext = null;
     }
-    useMiraStore.getState().setInputVolume(0);
+    const store = useMiraStore.getState();
+    store.setInputVolume(0);
+    store.setVoiceTelemetry({ micCalibrating: false, voiceActivity: false });
     console.log("[AudioStreamer] Microphone streaming capture stopped");
   }
 
-  /**
-   * Helper: converts Float32 data in [-1.0, 1.0] to a newly allocated 16-bit PCM ArrayBuffer
-   */
   private float32ToPCM16(float32Array: Float32Array): ArrayBuffer {
     const buffer = new ArrayBuffer(float32Array.length * 2);
     const view = new DataView(buffer);
     for (let i = 0; i < float32Array.length; i++) {
-      // Clamp to range [-1.0, 1.0]
       const s = Math.max(-1, Math.min(1, float32Array[i]));
       const val = s < 0 ? s * 0x8000 : s * 0x7fff;
-      view.setInt16(i * 2, val, true); // true = little-endian binary
+      view.setInt16(i * 2, val, true);
     }
     return buffer;
   }
 
-  /**
-   * Helper: converts ArrayBuffer to standard base64 string with high performance
-   */
   private arrayBufferToBase64(buffer: ArrayBuffer): string {
     let binary = "";
     const bytes = new Uint8Array(buffer);

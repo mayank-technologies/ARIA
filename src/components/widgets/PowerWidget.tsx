@@ -24,7 +24,15 @@ import {
   Server,
   AlertTriangle,
   CheckCircle2,
-  Gauge
+  Gauge,
+  Thermometer,
+  Sun,
+  Monitor,
+  Play,
+  Square,
+  SkipBack,
+  SkipForward,
+  VolumeX
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useMiraStore, PowerStatusData } from "../../store/useMiraStore";
@@ -34,24 +42,44 @@ interface PowerWidgetProps {
   onClose: () => void;
 }
 
+interface SystemVitalsData {
+  platform: string;
+  platformSupported: boolean;
+  storage: { mount: string; totalBytes: number; freeBytes: number; usedPercent: number }[];
+  gpu: { supported: boolean; name: string | null; vramMb: number | null; reason?: string };
+  thermal: { supported: boolean; cpuTempC: number | null; reason?: string };
+  brightness: { supported: boolean; level: number | null; reason?: string };
+}
+
 export const PowerWidget: React.FC<PowerWidgetProps> = ({ onClose }) => {
   const { powerStatus, setPowerStatus } = useMiraStore();
+  const [vitals, setVitals] = useState<SystemVitalsData | null>(null);
+  const [brightnessLevel, setBrightnessLevel] = useState<number>(80);
   const [isLoading, setIsLoading] = useState(false);
   const [isChangingMode, setIsChangingMode] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"SHUTDOWN" | "RESTART" | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
-  // Fetch live power status from backend API
+  // Fetch live power status + hardware vitals from backend API
   const fetchPowerStatus = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await fetch("/api/system/power-status");
-      if (res.ok) {
-        const data: PowerStatusData = await res.json();
+      const [powerRes, vitalsRes] = await Promise.all([
+        fetch("/api/system/power-status"),
+        fetch("/api/system/vitals").catch(() => null)
+      ]);
+      if (powerRes.ok) {
+        const data: PowerStatusData = await powerRes.json();
         setPowerStatus(data);
       } else {
-        // Try requesting via WebSocket as fallback
         liveSessionInstance.getPowerStatus();
+      }
+      if (vitalsRes && vitalsRes.ok) {
+        const vData: SystemVitalsData = await vitalsRes.json();
+        setVitals(vData);
+        if (vData.brightness?.supported && typeof vData.brightness.level === "number") {
+          setBrightnessLevel(vData.brightness.level);
+        }
       }
     } catch (err) {
       console.warn("[PowerWidget] Error polling power status:", err);
@@ -61,12 +89,39 @@ export const PowerWidget: React.FC<PowerWidgetProps> = ({ onClose }) => {
     }
   }, [setPowerStatus]);
 
-  // Initial fetch and 4s polling interval when widget is open
+  // Initial fetch and 5s polling interval when widget is open
   useEffect(() => {
     fetchPowerStatus();
-    const interval = setInterval(fetchPowerStatus, 4000);
+    const interval = setInterval(fetchPowerStatus, 5000);
     return () => clearInterval(interval);
   }, [fetchPowerStatus]);
+
+  const handleBrightnessChange = async (level: number) => {
+    setBrightnessLevel(level);
+    try {
+      const res = await fetch("/api/system/brightness", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ level })
+      });
+      const data = await res.json();
+      setActionFeedback(data.message || `Brightness set to ${level}%`);
+      setTimeout(() => setActionFeedback(null), 2500);
+    } catch {}
+  };
+
+  const handleMediaControl = async (command: "play_pause" | "next" | "previous" | "stop" | "mute") => {
+    try {
+      const res = await fetch("/api/system/media", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command })
+      });
+      const data = await res.json();
+      setActionFeedback(data.message || `Media ${command} dispatched`);
+      setTimeout(() => setActionFeedback(null), 2500);
+    } catch {}
+  };
 
   // Handle Power Mode switch
   const handleSetPowerMode = async (mode: "Balanced" | "Battery Saver" | "High Performance") => {
@@ -601,6 +656,119 @@ export const PowerWidget: React.FC<PowerWidgetProps> = ({ onClose }) => {
           </button>
         </div>
       </div>
+
+      {/* HARDWARE VITALS: STORAGE, GPU, THERMAL, BRIGHTNESS & MEDIA */}
+      {vitals && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* Storage & Sensors */}
+          <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 space-y-2.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-indigo-400" /> Hardware Vitals
+            </span>
+
+            {vitals.storage?.slice(0, 2).map((drive) => (
+              <div key={drive.mount} className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-zinc-400 font-mono">Disk {drive.mount}</span>
+                  <span className="text-zinc-200 font-mono">{drive.usedPercent}% used ({formatGB(drive.freeBytes)} free)</span>
+                </div>
+                <div className="w-full h-1.5 bg-black/40 rounded-full overflow-hidden">
+                  <div className="h-full bg-violet-500 rounded-full" style={{ width: `${Math.min(100, drive.usedPercent)}%` }} />
+                </div>
+              </div>
+            ))}
+
+            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-white/5">
+              <span className="text-zinc-400 flex items-center gap-1">
+                <Monitor className="w-3 h-3 text-sky-300" /> GPU
+              </span>
+              <span className="font-mono text-zinc-200 text-[10px] truncate max-w-[175px]" title={vitals.gpu.name || vitals.gpu.reason}>
+                {vitals.gpu.supported && vitals.gpu.name
+                  ? `${vitals.gpu.name}${vitals.gpu.vramMb ? ` (${vitals.gpu.vramMb}MB)` : ""}`
+                  : vitals.gpu.reason || "Unavailable"}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-zinc-400 flex items-center gap-1">
+                <Thermometer className="w-3 h-3 text-amber-300" /> CPU Temp
+              </span>
+              <span className="font-mono text-zinc-200 text-[10px]">
+                {vitals.thermal.supported && vitals.thermal.cpuTempC !== null
+                  ? `${vitals.thermal.cpuTempC}°C`
+                  : vitals.thermal.reason || "Sensor unavailable"}
+              </span>
+            </div>
+          </div>
+
+          {/* Display Brightness & Media Controls */}
+          <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+                  <Sun className="w-3.5 h-3.5 text-amber-400" /> Display Brightness
+                </span>
+                <span className="font-mono text-zinc-300">
+                  {vitals.brightness.supported ? `${brightnessLevel}%` : "Unsupported"}
+                </span>
+              </div>
+              <input
+                type="range"
+                min="5"
+                max="100"
+                value={brightnessLevel}
+                disabled={!vitals.brightness.supported}
+                onChange={(e) => handleBrightnessChange(Number(e.target.value))}
+                className="w-full accent-indigo-500 disabled:opacity-40 cursor-pointer"
+              />
+              {!vitals.brightness.supported && vitals.brightness.reason && (
+                <p className="text-[10px] text-zinc-500">{vitals.brightness.reason}</p>
+              )}
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-white/5">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 block">Media Playback Keys</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => handleMediaControl("previous")}
+                  className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                  title="Previous Track"
+                >
+                  <SkipBack className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => handleMediaControl("play_pause")}
+                  className="flex-1 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 flex items-center justify-center cursor-pointer"
+                  title="Play / Pause"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => handleMediaControl("stop")}
+                  className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                  title="Stop Media"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => handleMediaControl("next")}
+                  className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                  title="Next Track"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => handleMediaControl("mute")}
+                  className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                  title="Mute Output"
+                >
+                  <VolumeX className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

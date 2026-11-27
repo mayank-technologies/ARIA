@@ -28,7 +28,13 @@ export const ALLOWED_ACTIONS: ReadonlySet<AllowedActionType> = new Set([
   "GET_SYSTEM_INFO",
   "SHOW_NOTIFICATION",
   "READ_CLIPBOARD",
-  "WRITE_CLIPBOARD"
+  "WRITE_CLIPBOARD",
+  "GET_SYSTEM_VITALS",
+  "SET_DISPLAY_BRIGHTNESS",
+  "CONTROL_MEDIA_PLAYBACK",
+  "CLOSE_APPLICATION",
+  "LIST_OPEN_WINDOWS",
+  "SWITCH_WINDOW"
 ]);
 
 // Allowlisted Known Safe Desktop Applications

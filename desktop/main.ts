@@ -629,6 +629,30 @@ function registerIpcHandlers() {
     return await controller.getSystemInfo(appVersion);
   });
 
+  ipcMain.handle("desktop:getSystemVitals", async () => {
+    return await controller.getSystemVitals();
+  });
+
+  ipcMain.handle("desktop:setDisplayBrightness", async (_event, level: number) => {
+    return await controller.setDisplayBrightness(level);
+  });
+
+  ipcMain.handle("desktop:controlMediaPlayback", async (_event, command: "play_pause" | "next" | "previous" | "stop" | "mute") => {
+    return await controller.controlMediaPlayback(command);
+  });
+
+  ipcMain.handle("desktop:closeApplication", async (_event, appName: string) => {
+    return await controller.closeApplication(appName);
+  });
+
+  ipcMain.handle("desktop:listOpenWindows", async () => {
+    return await controller.listOpenWindows();
+  });
+
+  ipcMain.handle("desktop:switchWindow", async (_event, titleOrApp: string) => {
+    return await controller.switchWindow(titleOrApp);
+  });
+
   // 3. Screen Sources & Screen Vision
   ipcMain.handle("desktop:getScreenSources", async (_event, types = ["screen", "window"]) => {
     try {

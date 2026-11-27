@@ -102,8 +102,8 @@ export async function getNativePowerStatus(): Promise<PowerStatusData> {
   let powerSource: "AC" | "Battery" | "Direct Power" | "Unknown" = "AC";
   let timeRemainingMinutes: number | null = null;
   let batteryHealth = "Good (Normal)";
-  let voltageMv = 12400;
-  let temperatureC = 34;
+  let voltageMv: number | undefined;
+  let temperatureC: number | undefined;
 
   const platformNames: Record<string, string> = {
     win32: "Windows 11 / 10 Native",

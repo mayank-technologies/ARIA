@@ -1,0 +1,20 @@
+[
+  {
+    "id": "skill-workspace-setup",
+    "name": "ARIA Workspace Folder Setup",
+    "description": "Creates an ARIA Projects folder on the Desktop cleanly.",
+    "triggerPhrase": "setup workspace folder",
+    "enabled": true,
+    "permissions": [
+      "pilot"
+    ],
+    "steps": [
+      {
+        "type": "pilot_command",
+        "input": "Create a folder named ARIA Projects"
+      }
+    ],
+    "createdAt": 0,
+    "updatedAt": 0
+  }
+]

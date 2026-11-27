@@ -11,17 +11,47 @@ export class LiveSession {
   private streamer: AudioStreamer | null = null;
   private player: AudioPlayer | null = null;
   private reconnectTimeout: NodeJS.Timeout | null = null;
+  private reconnectAttempts: number = 0;
+  private lastSubmittedCommandKey: string = "";
+  private lastSubmittedCommandTime: number = 0;
   private isConnecting: boolean = false;
   private hasFatalConfigError: boolean = false;
   private currentToolCallIdMap: Map<string, string> = new Map(); // name -> traceId
 
   constructor() {
     this.player = new AudioPlayer();
-    
-    // Initialize stream with a callback routing to WebSocket stream
-    this.streamer = new AudioStreamer((base64) => {
-      this.sendAudioChunk(base64);
-    });
+
+    // Initialize stream with audio chunk callback + natural Barge-In speech detection callback
+    this.streamer = new AudioStreamer(
+      (base64) => {
+        this.sendAudioChunk(base64);
+      },
+      () => {
+        this.handleBargeInDetected();
+      }
+    );
+  }
+
+  /**
+   * Immediately interrupts ARIA TTS / Live audio when user begins speaking
+   */
+  handleBargeInDetected() {
+    const store = useMiraStore.getState();
+    if (store.status === "speaking" || store.miraVolume > 0.05) {
+      console.log("[LiveSession] Natural Barge-In detected: interrupting assistant playback");
+      this.player?.interrupt();
+      fastTTS.stop();
+      store.setMiraVolume(0);
+      store.setStatus("listening");
+      store.setVoiceTelemetry({ bargeInCount: store.bargeInCount + 1 });
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: "interrupt", timestamp: Date.now() }));
+      }
+    }
+  }
+
+  recalibrateMic() {
+    this.streamer?.recalibrate();
   }
 
   /**
@@ -50,6 +80,8 @@ export class LiveSession {
       this.ws.onopen = async () => {
         console.log(`[LiveSession] WebSocket connection established with wake word: "${wakeWord}"`);
         this.isConnecting = false;
+        this.reconnectAttempts = 0;
+        useMiraStore.getState().setVoiceTelemetry({ reconnectAttempt: 0, continuousConversation: true });
         
         // Send initial session voice parameters
         try {
@@ -76,6 +108,7 @@ export class LiveSession {
               useMiraStore.getState().setStatus("listening");
             },
             onInterimTranscript: (text) => {
+              this.handleBargeInDetected();
               useMiraStore.getState().setUserTranscript(text);
               useMiraStore.getState().setStatus("listening");
             },
@@ -117,13 +150,16 @@ export class LiveSession {
           return;
         }
         
-        // Reconnect if connection dropped unexpectedly without explicit action
+        // Exponential-backoff auto-recovery if connection dropped unexpectedly
         if (!wasDisconnectedByUser) {
-          console.log("[LiveSession] Stream drop detected, auto-reconnecting in 3s...");
+          this.reconnectAttempts += 1;
+          const delayMs = Math.min(15000, 1500 * Math.pow(2, Math.min(this.reconnectAttempts - 1, 3)));
+          console.log(`[LiveSession] Stream drop detected, auto-reconnecting (attempt ${this.reconnectAttempts}) in ${delayMs}ms...`);
           useMiraStore.getState().setStatus("connecting");
+          useMiraStore.getState().setVoiceTelemetry({ reconnectAttempt: this.reconnectAttempts });
           this.reconnectTimeout = setTimeout(() => {
             this.connect();
-          }, 3000);
+          }, delayMs);
         }
       };
       
@@ -173,6 +209,15 @@ export class LiveSession {
    */
   private async handleVoiceSpeechFinal(rawText: string) {
     if (!rawText || !rawText.trim()) return;
+
+    // Duplicate utterance deduplication within 1.5s window
+    const norm = rawText.trim().toLowerCase();
+    const now = Date.now();
+    if (norm === this.lastSubmittedCommandKey && now - this.lastSubmittedCommandTime < 1500) {
+      return;
+    }
+    this.lastSubmittedCommandKey = norm;
+    this.lastSubmittedCommandTime = now;
 
     const wakeWord = useMiraStore.getState().wakeWord || "Hey ARIA";
     const store = useMiraStore.getState();
@@ -463,6 +508,42 @@ export class LiveSession {
 
       case "memoriesUpdated":
         store.setMemories(msg.memories);
+        break;
+
+      case "autoMemoryUpdated":
+        if (typeof msg.autoMemoryEnabled === "boolean") {
+          store.setAutoMemoryEnabled(msg.autoMemoryEnabled);
+        }
+        break;
+
+      case "remindersUpdated":
+        if (Array.isArray(msg.reminders)) {
+          store.setReminders(msg.reminders);
+        }
+        break;
+
+      case "reminderDue":
+        if (msg.reminder) {
+          store.setDueReminderAlert(msg.reminder);
+        }
+        break;
+
+      case "workflowUpdate":
+        if (msg.workflow) {
+          store.upsertWorkflow(msg.workflow);
+        }
+        break;
+
+      case "skillsUpdated":
+        if (Array.isArray(msg.skills)) {
+          store.setSkills(msg.skills);
+        }
+        break;
+
+      case "personaUpdated":
+        if (Array.isArray(msg.personas) && msg.activePersonaId) {
+          store.setPersonasState(msg.personas, msg.activePersonaId);
+        }
         break;
 
       case "powerStatusUpdate":

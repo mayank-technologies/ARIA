@@ -26,7 +26,13 @@ export type AllowedActionType =
   | "GET_SYSTEM_INFO"
   | "SHOW_NOTIFICATION"
   | "READ_CLIPBOARD"
-  | "WRITE_CLIPBOARD";
+  | "WRITE_CLIPBOARD"
+  | "GET_SYSTEM_VITALS"
+  | "SET_DISPLAY_BRIGHTNESS"
+  | "CONTROL_MEDIA_PLAYBACK"
+  | "CLOSE_APPLICATION"
+  | "LIST_OPEN_WINDOWS"
+  | "SWITCH_WINDOW";
 
 export interface ActionResult<T = any> {
   success: boolean;
@@ -118,6 +124,12 @@ export interface AriaDesktopBridge {
   showNotification: (title: string, body: string) => Promise<boolean>;
   readClipboard: () => Promise<string>;
   writeClipboard: (text: string) => Promise<boolean>;
+  getSystemVitals: () => Promise<any>;
+  setDisplayBrightness: (level: number) => Promise<ActionResult>;
+  controlMediaPlayback: (command: "play_pause" | "next" | "previous" | "stop" | "mute") => Promise<ActionResult>;
+  closeApplication: (appName: string) => Promise<ActionResult>;
+  listOpenWindows: () => Promise<ActionResult>;
+  switchWindow: (titleOrApp: string) => Promise<ActionResult>;
   
   // Window Management
   minimizeWindow: () => void;

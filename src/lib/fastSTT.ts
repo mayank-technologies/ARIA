@@ -24,6 +24,7 @@ class FastSTTEngine {
   private speechStartTime: number = 0;
   private accumulatedInterim: string = "";
   private isSupported: boolean = false;
+  private conversationActive: boolean = false;
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -78,23 +79,28 @@ class FastSTTEngine {
             this.callbacks.onInterimTranscript(currentText);
           }
 
-          // Check wake word immediately
+          // Check wake word immediately (and stay active in continuous conversation once activated)
           const wakeWordRegex = new RegExp(`\\b(${this.activeWakeWord}|aria|mira|hey aria|hi aria|ok aria)\\b`, "i");
-          if (wakeWordRegex.test(currentText)) {
-            latencyProfiler.markWakeWordDetected(this.activeWakeWord);
-            if (this.callbacks.onWakeWordDetected) {
-              this.callbacks.onWakeWordDetected(this.activeWakeWord);
+          if (wakeWordRegex.test(currentText) || this.conversationActive) {
+            if (!this.conversationActive && wakeWordRegex.test(currentText)) {
+              this.conversationActive = true;
+              latencyProfiler.markWakeWordDetected(this.activeWakeWord);
+              if (this.callbacks.onWakeWordDetected) {
+                this.callbacks.onWakeWordDetected(this.activeWakeWord);
+              }
             }
           }
 
-          // Fast VAD silence detector (450ms after user pauses speaking)
+          // Adaptive silence detector: shorter 420ms endpoint for short commands, 700ms for longer sentences
           if (this.silenceTimer) {
             clearTimeout(this.silenceTimer);
           }
+          const wordCount = currentText.split(/\s+/).length;
+          const silenceDelay = finalStr ? 320 : wordCount > 6 ? 700 : 450;
 
           this.silenceTimer = setTimeout(() => {
             this.handleSpeechEndpoint(currentText);
-          }, 450);
+          }, silenceDelay);
         }
       };
 
@@ -163,6 +169,7 @@ class FastSTTEngine {
    */
   stop() {
     this.isListening = false;
+    this.conversationActive = false;
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;

@@ -25,7 +25,11 @@ import {
   Hourglass,
   Zap,
   Battery,
-  BatteryCharging
+  BatteryCharging,
+  LayoutDashboard,
+  CircleDot,
+  SlidersHorizontal,
+  Bell
 } from "lucide-react";
 
 import { useMiraStore } from "./store/useMiraStore";
@@ -34,6 +38,8 @@ import MiraOrb from "./components/MiraOrb";
 import WaveformVisualizer from "./components/WaveformVisualizer";
 import ToolCallsPanel from "./components/ToolCallsPanel";
 import ActionPlanWidget from "./components/ActionPlanWidget";
+import FloatingOrb from "./components/FloatingOrb";
+import CommandCenter from "./components/CommandCenter";
 
 // Import overlay widgets
 import CalculatorWidget from "./components/widgets/CalculatorWidget";
@@ -50,6 +56,13 @@ import { PowerWidget } from "./components/widgets/PowerWidget";
 import Onboarding from "./components/Onboarding";
 import ProfileSettings from "./components/ProfileSettings";
 import { loadUserProfile, UserProfile } from "./lib/profileService";
+
+// Lazy-loaded optional visual modules
+const ProjectOrbital = React.lazy(() => import("./components/visuals/ProjectOrbital"));
+const SentinelGlobe = React.lazy(() => import("./components/visuals/SentinelGlobe"));
+const ProjectSchematic = React.lazy(() => import("./components/visuals/ProjectSchematic"));
+const ProjectEDITH = React.lazy(() => import("./components/visuals/ProjectEDITH"));
+const DigitalTwin = React.lazy(() => import("./components/visuals/DigitalTwin"));
 
 function parseScreenDetails(label: string, activeApp: string, browserTabs: any[], activeTabId: string) {
   let appName = "Screen Share";
@@ -139,7 +152,18 @@ export default function App() {
     timers,
     reminders,
     updateTimer,
-    toggleAlarm
+    toggleAlarm,
+    showFloatingOrb,
+    setShowFloatingOrb,
+    showCommandCenter,
+    setShowCommandCenter,
+    activeVisualProject,
+    setActiveVisualProject,
+    dueReminderAlert,
+    setDueReminderAlert,
+    micCalibrating,
+    continuousConversation,
+    cameraActive
   } = useMiraStore();
 
   const [activeAlert, setActiveAlert] = useState<{ id: string; type: "alarm" | "timer"; label: string } | null>(null);
@@ -432,7 +456,7 @@ export default function App() {
     }
     initProfile();
 
-    // Background power status telemetry polling
+    // Background power status telemetry polling + initial server store hydration
     const fetchPower = async () => {
       try {
         const res = await fetch("/api/system/power-status");
@@ -446,6 +470,30 @@ export default function App() {
     };
     fetchPower();
     const powerPollInterval = setInterval(fetchPower, 8000);
+
+    // Hydrate persisted reminders, calendar events, personas, skills, workflows & memories
+    Promise.all([
+      fetch("/api/reminders").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/calendar-events").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/personas").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/skills").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/workflows").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/memories").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/memories/auto").then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([rems, evts, per, skl, wfs, mems, autoMem]) => {
+        const st = useMiraStore.getState();
+        if (Array.isArray(rems)) st.setReminders(rems);
+        if (Array.isArray(evts)) st.setCalendarEvents(evts);
+        if (per?.personas) st.setPersonasState(per.personas, per.activePersonaId || "aria-companion");
+        if (Array.isArray(skl)) st.setSkills(skl);
+        if (Array.isArray(wfs)) st.setWorkflows(wfs);
+        if (Array.isArray(mems)) st.setMemories(mems);
+        if (autoMem && typeof autoMem.autoMemoryEnabled === "boolean") {
+          st.setAutoMemoryEnabled(autoMem.autoMemoryEnabled);
+        }
+      })
+      .catch(() => {});
 
     return () => {
       clearInterval(powerPollInterval);
@@ -659,9 +707,22 @@ export default function App() {
             </button>
           )}
 
+          {cameraActive && (
+            <button
+              onClick={() => setActiveApp("screen_share")}
+              className="flex items-center gap-1.5 bg-rose-500/20 border border-rose-400/40 px-3 py-1.5 rounded-full text-[10px] text-rose-200 font-mono font-bold tracking-wider backdrop-blur-xl cursor-pointer"
+              title="Camera is currently live"
+            >
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+              <span>CAMERA LIVE</span>
+            </button>
+          )}
+
           <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-full px-4 py-2 text-xs text-white/80 font-medium backdrop-blur-xl">
             <span className={`w-2 h-2 rounded-full ${
-              status === "listening" 
+              micCalibrating
+                ? "bg-sky-400 animate-pulse"
+                : status === "listening" 
                 ? "bg-indigo-400 animate-pulse shadow-[0_0_8px_rgba(99,102,241,0.6)]" 
                 : status === "thinking" 
                 ? "bg-fuchsia-400 animate-pulse" 
@@ -673,8 +734,52 @@ export default function App() {
                 ? "bg-rose-500" 
                 : "bg-zinc-500"
             }`} />
-            <span className="font-mono tracking-wider text-[11px] uppercase">{getStatusLabelText()}</span>
+            <span className="font-mono tracking-wider text-[11px] uppercase">
+              {micCalibrating ? "Calibrating Mic..." : getStatusLabelText()}
+            </span>
+            {status === "listening" && continuousConversation && (
+              <span className="hidden lg:inline text-[9px] font-mono text-emerald-300 border-l border-white/10 pl-2">
+                LIVE CONV
+              </span>
+            )}
           </div>
+
+          {status !== "disconnected" && (
+            <button
+              onClick={() => liveSessionInstance.recalibrateMic()}
+              className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-white/60 hover:text-sky-300 hover:border-sky-400/30 transition-all cursor-pointer backdrop-blur-xl"
+              title="Recalibrate Ambient Noise Floor"
+              aria-label="Recalibrate Microphone"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+          )}
+
+          <button
+            onClick={() => setShowFloatingOrb(!showFloatingOrb)}
+            className={`p-2.5 rounded-xl border transition-all cursor-pointer backdrop-blur-xl ${
+              showFloatingOrb
+                ? "bg-indigo-500/20 border-indigo-500/40 text-indigo-300 shadow-[0_0_12px_rgba(99,102,241,0.2)]"
+                : "bg-white/5 border-white/10 text-white/60 hover:text-white hover:border-white/20"
+            }`}
+            title={showFloatingOrb ? "Dismiss Floating Orb" : "Deploy Floating Orb"}
+            aria-label="Toggle Floating Orb"
+          >
+            <CircleDot className="w-4.5 h-4.5" />
+          </button>
+
+          <button
+            onClick={() => setShowCommandCenter(!showCommandCenter)}
+            className={`p-2.5 rounded-xl border transition-all cursor-pointer backdrop-blur-xl ${
+              showCommandCenter
+                ? "bg-indigo-500/20 border-indigo-500/40 text-indigo-300 shadow-[0_0_12px_rgba(99,102,241,0.2)]"
+                : "bg-white/5 border-white/10 text-white/60 hover:text-white hover:border-white/20"
+            }`}
+            title="Open Command Center"
+            aria-label="Toggle Command Center"
+          >
+            <LayoutDashboard className="w-4.5 h-4.5" />
+          </button>
 
           <button 
             onClick={() => setActiveApp("profile_settings")}
@@ -1176,6 +1281,63 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Due Reminder Toast Banner */}
+      <AnimatePresence>
+        {dueReminderAlert && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className="fixed bottom-6 right-6 z-50 max-w-sm bg-[#0b0d19]/95 border border-indigo-400/40 rounded-2xl p-4 shadow-2xl flex items-start gap-3 text-white"
+          >
+            <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-300 shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <div className="flex-1 text-xs">
+              <div className="font-mono uppercase text-[10px] text-indigo-300 font-bold">Reminder Due</div>
+              <div className="text-white font-medium mt-0.5">{dueReminderAlert.text}</div>
+            </div>
+            <button
+              onClick={() => setDueReminderAlert(null)}
+              className="text-xs font-mono text-zinc-400 hover:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Optional Floating Orb & Command Center */}
+      <FloatingOrb />
+      <CommandCenter />
+
+      {/* Lazy-Loaded Optional Visual Projects */}
+      {activeVisualProject !== "none" && (
+        <React.Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center text-xs font-mono text-indigo-200">
+              Loading visual module...
+            </div>
+          }
+        >
+          {activeVisualProject === "orbital" && (
+            <ProjectOrbital onClose={() => setActiveVisualProject("none")} />
+          )}
+          {activeVisualProject === "sentinel_globe" && (
+            <SentinelGlobe onClose={() => setActiveVisualProject("none")} />
+          )}
+          {activeVisualProject === "schematic" && (
+            <ProjectSchematic onClose={() => setActiveVisualProject("none")} />
+          )}
+          {activeVisualProject === "edith" && (
+            <ProjectEDITH onClose={() => setActiveVisualProject("none")} />
+          )}
+          {activeVisualProject === "digital_twin" && (
+            <DigitalTwin onClose={() => setActiveVisualProject("none")} />
+          )}
+        </React.Suspense>
+      )}
     </div>
   );
 }

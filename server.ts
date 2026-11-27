@@ -12,6 +12,78 @@ import { planUserRequest, createYouTubePlayPlan, createYouTubeSearchPlan, Action
 import { executeNativePowerCommand, detectPowerIntent, getNativePowerStatus, setNativePowerMode, PowerAction, PowerIntentResult, PowerStatusData } from "./powerController";
 import { connectivityManager } from "./connectivityManager";
 import { audioManager } from "./audioManager";
+import {
+  readMemories,
+  rememberNote,
+  recallNotes,
+  forgetNote,
+  whatDoYouKnowAboutMe,
+  forgetAboutMe,
+  getAutoMemoryEnabled,
+  setAutoMemory,
+  formatRelevantMemoryContext,
+  autoExtractMemories,
+  MemoryCategory,
+} from "./server/memoryManager";
+import {
+  listReminders,
+  createReminder,
+  updateReminder,
+  deleteReminder,
+  checkDueReminders,
+  listCalendarEvents,
+  createCalendarEvent,
+  deleteCalendarEvent,
+  toggleCalendarEvent,
+  generateMorningBriefing,
+} from "./server/reminderManager";
+import {
+  getSystemVitals,
+  setDisplayBrightness,
+  controlMediaPlayback,
+  MediaCommand,
+} from "./server/systemVitals";
+import {
+  runDesktopPilotCommand,
+  listOpenWindows,
+  switchWindow,
+  closeApplication,
+  performUiAutomation,
+} from "./server/desktopPilot";
+import {
+  inspectProject,
+  readAuthorizedFile,
+  writeAuthorizedFile,
+  analyzeAndDebug,
+  runApprovedDevWorkflow,
+} from "./server/pcAgent";
+import {
+  generatePdfReport,
+  generatePresentation,
+  generateDocument,
+  runWebResearch,
+  listExportArtifacts,
+  resolveSafeExportFile,
+} from "./server/productivityEngine";
+import {
+  setWorkflowBroadcastListener,
+  startWorkflow,
+  cancelWorkflow,
+  listWorkflows,
+  getWorkflow,
+} from "./server/workflowEngine";
+import {
+  listSkills,
+  createOrUpdateSkill,
+  toggleSkillEnabled,
+  deleteSkill,
+  listPersonas,
+  upsertPersona,
+  deletePersona,
+  setActivePersona,
+  getActivePersona,
+} from "./server/skillsManager";
+import { analyzeVisualFrame } from "./server/visionAnalyzer";
 
 dotenv.config();
 if (process.env.ARIA_USER_DATA_DIR) {
@@ -51,10 +123,44 @@ function resolvePackageVersion(): string {
   return "1.0.0";
 }
 
+function resolveServerPort(): number {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--port" && args[i + 1]) {
+      const parsed = Number(args[i + 1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } else if (arg.startsWith("--port=")) {
+      const parsed = Number(arg.split("=")[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  if (Number.isFinite(envPort) && envPort > 0 && (!nginxPort || envPort !== nginxPort)) {
+    return envPort;
+  }
+  const fallbackPort = Number(process.env.DEFAULT_APP_PORT);
+  return Number.isFinite(fallbackPort) && fallbackPort > 0 ? fallbackPort : 3000;
+}
+
+function resolveServerHost(): string | null {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--host" && args[i + 1]) {
+      return args[i + 1];
+    } else if (arg.startsWith("--host=")) {
+      return arg.split("=")[1] || null;
+    }
+  }
+  return null;
+}
+
 const APP_VERSION = resolvePackageVersion();
 const app = express();
-app.use(express.json());
-const DEFAULT_PORT = Number(process.env.PORT) || 3000;
+app.use(express.json({ limit: "12mb" }));
+const DEFAULT_PORT = resolveServerPort();
 const server = http.createServer(app);
 
 function isProductionMode(): boolean {
@@ -843,16 +949,6 @@ app.post("/api/system/audio", async (req, res) => {
   }
 });
 
-interface Memory {
-  id: string;
-  key: string;
-  content: string;
-  timestamp: number;
-}
-
-const MEMORIES_DIR = process.env.ARIA_USER_DATA_DIR || process.cwd();
-const MEMORIES_FILE = path.join(MEMORIES_DIR, "memories.json");
-
 function isSafeExternalHttpUrl(rawUrl: string): string | null {
   try {
     let resolvedUrl = rawUrl.trim();
@@ -899,90 +995,442 @@ function escapeHtmlSafe(str: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function ensureMemoriesStorage() {
-  if (!fs.existsSync(MEMORIES_DIR)) {
-    fs.mkdirSync(MEMORIES_DIR, { recursive: true });
-  }
-}
-
-function readMemories(): Memory[] {
-  try {
-    ensureMemoriesStorage();
-    if (!fs.existsSync(MEMORIES_FILE)) {
-      fs.writeFileSync(MEMORIES_FILE, JSON.stringify([], null, 2));
-      return [];
+function broadcastWsEvent(payload: Record<string, any>) {
+  const serialized = JSON.stringify(payload);
+  wss.clients.forEach(client => {
+    if (client.readyState === 1) {
+      client.send(serialized);
     }
-    const data = fs.readFileSync(MEMORIES_FILE, "utf-8");
-    return JSON.parse(data) as Memory[];
-  } catch (err) {
-    console.error("[Memories] Error reading memories file:", err);
-    return [];
-  }
+  });
 }
 
-function writeMemories(memories: Memory[]) {
-  try {
-    ensureMemoriesStorage();
-    fs.writeFileSync(MEMORIES_FILE, JSON.stringify(memories, null, 2));
-  } catch (err) {
-    console.error("[Memories] Error writing memories file:", err);
-  }
-}
-
-// REST endpoints for the client-side memory view
+// REST endpoints for Structured Memory Vault
 app.get("/api/memories", (req, res) => {
-  res.json(readMemories());
+  const q = typeof req.query.q === "string" ? req.query.q : undefined;
+  const cat = typeof req.query.category === "string" ? (req.query.category as MemoryCategory | "all") : undefined;
+  const includeSuperseded = req.query.includeSuperseded === "true";
+  if (q || cat || includeSuperseded) {
+    res.json(recallNotes({ query: q, category: cat, includeSuperseded, limit: 100 }));
+    return;
+  }
+  res.json(readMemories().filter(m => !m.superseded));
+});
+
+app.get("/api/memories/summary", (_req, res) => {
+  res.json(whatDoYouKnowAboutMe());
+});
+
+app.get("/api/memories/auto", (_req, res) => {
+  res.json({ autoMemoryEnabled: getAutoMemoryEnabled() });
+});
+
+app.post("/api/memories/auto", (req, res) => {
+  const enabled = req.body?.enabled !== false;
+  const result = setAutoMemory(enabled);
+  broadcastWsEvent({ type: "autoMemoryUpdated", autoMemoryEnabled: result.autoMemoryEnabled });
+  res.json(result);
+});
+
+app.post("/api/memories/forget-all", (req, res) => {
+  const { category, confirmed } = req.body || {};
+  if (confirmed !== true) {
+    res.status(400).json({ requiresConfirmation: true, error: "Explicit confirmation required to forget stored memories." });
+    return;
+  }
+  const result = forgetAboutMe(category);
+  broadcastWsEvent({ type: "memoriesUpdated", memories: result.memories });
+  res.json(result);
 });
 
 app.post("/api/memories", (req, res) => {
-  const { key, content } = req.body;
+  const { key, content, category, importance, tags } = req.body || {};
   if (!key || !content) {
     res.status(400).json({ error: "Missing key or content" });
     return;
   }
-  const memories = readMemories();
-  const cleanKey = key.trim().toLowerCase();
-  const index = memories.findIndex(m => m.key.toLowerCase() === cleanKey);
-  const updatedMemory: Memory = {
-    id: index !== -1 ? memories[index].id : Math.random().toString(36).substring(7),
-    key: key.trim(),
-    content: content.trim(),
-    timestamp: Date.now()
-  };
-  
-  if (index !== -1) {
-    memories[index] = updatedMemory;
-  } else {
-    memories.push(updatedMemory);
+  try {
+    const result = rememberNote({ key, content, category, importance, tags });
+    broadcastWsEvent({ type: "memoriesUpdated", memories: result.memories.filter(m => !m.superseded) });
+    res.json(result.record);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Failed saving memory" });
   }
-  writeMemories(memories);
-  
-  // Broadcast memory updates to all active WebSocket clients
-  const updatePayload = JSON.stringify({ type: "memoriesUpdated", memories });
-  wss.clients.forEach(client => {
-    if (client.readyState === 1) {
-      client.send(updatePayload);
-    }
-  });
-
-  res.json(updatedMemory);
 });
 
 app.delete("/api/memories/:id", (req, res) => {
   const { id } = req.params;
-  let memories = readMemories();
-  memories = memories.filter(m => m.id !== id);
-  writeMemories(memories);
+  const result = forgetNote(id);
+  broadcastWsEvent({ type: "memoriesUpdated", memories: result.memories.filter(m => !m.superseded) });
+  res.json({ success: result.deletedCount > 0, deletedCount: result.deletedCount });
+});
 
-  // Broadcast memory updates to all active WebSocket clients
-  const updatePayload = JSON.stringify({ type: "memoriesUpdated", memories });
-  wss.clients.forEach(client => {
-    if (client.readyState === 1) {
-      client.send(updatePayload);
-    }
-  });
+// REST endpoints for Persistent Reminders, Calendar Events & Morning Briefing
+app.get("/api/reminders", (_req, res) => {
+  res.json(listReminders());
+});
 
+app.post("/api/reminders", (req, res) => {
+  try {
+    const rec = createReminder(req.body || {});
+    res.json(rec);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Invalid reminder payload" });
+  }
+});
+
+app.patch("/api/reminders/:id", (req, res) => {
+  const updated = updateReminder(req.params.id, req.body || {});
+  if (!updated) {
+    res.status(404).json({ error: "Reminder not found" });
+    return;
+  }
+  res.json(updated);
+});
+
+app.delete("/api/reminders/:id", (req, res) => {
+  const deleted = deleteReminder(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: "Reminder not found" });
+    return;
+  }
   res.json({ success: true });
+});
+
+app.get("/api/calendar-events", (_req, res) => {
+  res.json(listCalendarEvents());
+});
+
+app.post("/api/calendar-events", (req, res) => {
+  try {
+    const evt = createCalendarEvent(req.body || {});
+    res.json(evt);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Invalid event payload" });
+  }
+});
+
+app.patch("/api/calendar-events/:id", (req, res) => {
+  const toggled = toggleCalendarEvent(req.params.id);
+  if (!toggled) {
+    res.status(404).json({ error: "Calendar event not found" });
+    return;
+  }
+  res.json(toggled);
+});
+
+app.delete("/api/calendar-events/:id", (req, res) => {
+  const deleted = deleteCalendarEvent(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: "Calendar event not found" });
+    return;
+  }
+  res.json({ success: true });
+});
+
+app.get("/api/briefing", async (req, res) => {
+  try {
+    const userName = typeof req.query.userName === "string" ? req.query.userName : undefined;
+    const location = typeof req.query.location === "string" ? req.query.location : undefined;
+    const memories = recallNotes({ category: "goal", limit: 3 }).map(m => m.content);
+    const briefing = await generateMorningBriefing({
+      userName,
+      location,
+      priorities: memories,
+      weatherFetcher: getWeather,
+    });
+    res.json(briefing);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed generating briefing" });
+  }
+});
+
+// REST endpoints for System Vitals, Display Brightness & Media Playback
+app.get("/api/system/vitals", async (_req, res) => {
+  try {
+    const vitals = await getSystemVitals();
+    res.json(vitals);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed reading system vitals" });
+  }
+});
+
+app.post("/api/system/brightness", async (req, res) => {
+  const level = Number(req.body?.level);
+  if (!Number.isFinite(level)) {
+    res.status(400).json({ error: "Numeric brightness level (0-100) is required." });
+    return;
+  }
+  const result = await setDisplayBrightness(level);
+  res.json(result);
+});
+
+app.post("/api/system/media", async (req, res) => {
+  const cmd = req.body?.command as MediaCommand;
+  if (!["play_pause", "next", "previous", "stop", "mute"].includes(cmd)) {
+    res.status(400).json({ error: "Invalid media command." });
+    return;
+  }
+  const result = await controlMediaPlayback(cmd);
+  res.json(result);
+});
+
+// REST endpoints for Desktop Pilot & UI Automation
+app.post("/api/pilot/execute", async (req, res) => {
+  try {
+    const { command, confirmed } = req.body || {};
+    const result = await runDesktopPilotCommand({ command, confirmed: Boolean(confirmed) });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Pilot execution error" });
+  }
+});
+
+app.get("/api/pilot/windows", async (_req, res) => {
+  res.json(await listOpenWindows());
+});
+
+app.post("/api/pilot/switch", async (req, res) => {
+  const result = await switchWindow(String(req.body?.target || ""));
+  res.json(result);
+});
+
+app.post("/api/pilot/close", async (req, res) => {
+  const result = await closeApplication(String(req.body?.appName || ""));
+  res.json(result);
+});
+
+app.post("/api/pilot/ui", async (req, res) => {
+  const result = await performUiAutomation(req.body || {});
+  res.json(result);
+});
+
+// REST endpoints for Path-Confined Autonomous PC Agent
+app.get("/api/pc-agent/inspect", (_req, res) => {
+  try {
+    res.json(inspectProject());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed inspecting project" });
+  }
+});
+
+app.post("/api/pc-agent/read", (req, res) => {
+  try {
+    const file = readAuthorizedFile(String(req.body?.path || ""));
+    res.json(file);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Failed reading file" });
+  }
+});
+
+app.post("/api/pc-agent/write", (req, res) => {
+  try {
+    const { path: relPath, content, confirmed } = req.body || {};
+    const result = writeAuthorizedFile({
+      relativePath: String(relPath || ""),
+      content: String(content ?? ""),
+      confirmed: Boolean(confirmed),
+    });
+    res.status(result.requiresConfirmation ? 409 : 200).json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Failed writing file" });
+  }
+});
+
+app.post("/api/pc-agent/debug", async (req, res) => {
+  try {
+    const { errorOrGoal, filePaths, provider } = req.body || {};
+    if (!errorOrGoal) {
+      res.status(400).json({ error: "errorOrGoal is required" });
+      return;
+    }
+    const analysis = await analyzeAndDebug({ errorOrGoal, filePaths, provider });
+    res.json(analysis);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Debug analysis failed" });
+  }
+});
+
+app.post("/api/pc-agent/run", async (req, res) => {
+  try {
+    const script = String(req.body?.script || "");
+    const result = await runApprovedDevWorkflow(script);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Dev script failed" });
+  }
+});
+
+// REST endpoints for Productivity Exports, Web Research & Cross-App Workflows
+app.get("/api/exports", (_req, res) => {
+  res.json(listExportArtifacts());
+});
+
+app.get("/api/exports/:filename", (req, res) => {
+  try {
+    const fullPath = resolveSafeExportFile(req.params.filename);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: "Export file not found" });
+      return;
+    }
+    res.download(fullPath);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Invalid export request" });
+  }
+});
+
+app.post("/api/productivity/pdf", async (req, res) => {
+  try {
+    const artifact = await generatePdfReport(req.body || {});
+    res.json(artifact);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "PDF generation failed" });
+  }
+});
+
+app.post("/api/productivity/pptx", async (req, res) => {
+  try {
+    const artifact = await generatePresentation(req.body || {});
+    res.json(artifact);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "PPTX generation failed" });
+  }
+});
+
+app.post("/api/productivity/doc", async (req, res) => {
+  try {
+    const artifact = await generateDocument(req.body || {});
+    res.json(artifact);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Document generation failed" });
+  }
+});
+
+app.post("/api/research", async (req, res) => {
+  try {
+    const { topic, provider } = req.body || {};
+    const report = await runWebResearch({ topic, provider });
+    res.json(report);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Research failed" });
+  }
+});
+
+app.get("/api/workflows", (_req, res) => {
+  res.json(listWorkflows());
+});
+
+app.post("/api/workflows", (req, res) => {
+  try {
+    const { type, topicOrInput, provider } = req.body || {};
+    const started = startWorkflow({ type, topicOrInput, provider });
+    res.status(202).json(started);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Failed starting workflow" });
+  }
+});
+
+app.post("/api/workflows/:id/cancel", (req, res) => {
+  const result = cancelWorkflow(req.params.id);
+  if (!result.task) {
+    res.status(404).json({ error: "Workflow not found" });
+    return;
+  }
+  res.json(result);
+});
+
+// REST endpoints for Dynamic Skills & Runtime Personas
+app.get("/api/skills", (_req, res) => {
+  res.json(listSkills());
+});
+
+app.post("/api/skills", (req, res) => {
+  try {
+    const skill = createOrUpdateSkill(req.body || {});
+    broadcastWsEvent({ type: "skillsUpdated", skills: listSkills() });
+    res.json(skill);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Invalid skill definition" });
+  }
+});
+
+app.patch("/api/skills/:id", (req, res) => {
+  const updated = toggleSkillEnabled(req.params.id, Boolean(req.body?.enabled));
+  if (!updated) {
+    res.status(404).json({ error: "Skill not found" });
+    return;
+  }
+  broadcastWsEvent({ type: "skillsUpdated", skills: listSkills() });
+  res.json(updated);
+});
+
+app.delete("/api/skills/:id", (req, res) => {
+  const deleted = deleteSkill(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: "Skill not found" });
+    return;
+  }
+  broadcastWsEvent({ type: "skillsUpdated", skills: listSkills() });
+  res.json({ success: true });
+});
+
+app.post("/api/skills/:id/run", (req, res) => {
+  try {
+    const started = startWorkflow({ type: "skill_execution", topicOrInput: req.params.id });
+    res.status(202).json(started);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Failed starting skill" });
+  }
+});
+
+app.get("/api/personas", (_req, res) => {
+  res.json(listPersonas());
+});
+
+app.post("/api/personas", (req, res) => {
+  try {
+    const persona = upsertPersona(req.body || {});
+    const state = listPersonas();
+    broadcastWsEvent({ type: "personaUpdated", ...state });
+    res.json(persona);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Invalid persona" });
+  }
+});
+
+app.post("/api/personas/active", (req, res) => {
+  try {
+    const active = setActivePersona(String(req.body?.id || req.body?.name || ""));
+    const state = listPersonas();
+    broadcastWsEvent({ type: "personaUpdated", ...state, activePersona: active });
+    res.json({ activePersona: active, ...state });
+  } catch (err: any) {
+    res.status(404).json({ error: err?.message || "Persona not found" });
+  }
+});
+
+app.delete("/api/personas/:id", (req, res) => {
+  const deleted = deletePersona(req.params.id);
+  if (!deleted) {
+    res.status(400).json({ error: "Default personas cannot be deleted or ID not found." });
+    return;
+  }
+  broadcastWsEvent({ type: "personaUpdated", ...listPersonas() });
+  res.json({ success: true });
+});
+
+// Multimodal Screen / Camera Vision Endpoint
+app.post("/api/vision/analyze", async (req, res) => {
+  try {
+    const { imageDataUrl, mode, prompt } = req.body || {};
+    const analysis = await analyzeVisualFrame({
+      imageDataUrl: String(imageDataUrl || ""),
+      mode: mode === "camera" ? "camera" : "screen",
+      prompt: typeof prompt === "string" ? prompt : undefined,
+    });
+    res.json(analysis);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Vision analysis failed" });
+  }
 });
 
 // Real browser proxy endpoints
@@ -1204,17 +1652,29 @@ app.get("/api/proxy-text", async (req, res) => {
 
 // Initialize WebSocket server attached to the HTTP server
 const wss = new WebSocketServer({ noServer: true });
+setWorkflowBroadcastListener((task) => {
+  broadcastWsEvent({ type: "workflowUpdate", workflow: task });
+});
+setInterval(() => {
+  const due = checkDueReminders();
+  if (due.length > 0) {
+    due.forEach((rem) => {
+      broadcastWsEvent({ type: "reminderDue", reminder: rem });
+    });
+  }
+}, 25000);
 
 // Route client WebSocket upgrade requests for /ws
 server.on("upgrade", (request, socket, head) => {
-  const url = new URL(request.url || "", `http://${request.headers.host}`);
+  const hostHeader = request.headers.host || "localhost";
+  const url = new URL(request.url || "/", `http://${hostHeader}`);
   if (url.pathname === "/ws") {
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit("connection", ws, request);
     });
   } else {
-    // In dev mode, don't destroy non-/ws sockets so that Vite HMR can connect safely
-    if (isProductionMode()) {
+    // In dev mode, don't destroy non-/ws sockets unless HMR is disabled or production
+    if (isProductionMode() || process.env.DISABLE_HMR === "true") {
       socket.destroy();
     }
   }
@@ -2201,10 +2661,8 @@ wss.on("connection", async (clientWs, req) => {
   try {
     console.log("[Server WS] Connecting to Gemini Live API...");
 
-    const userMemories = readMemories();
-    const memoriesContext = userMemories.length > 0
-      ? userMemories.map(m => `- [${m.key}]: ${m.content} (saved ${new Date(m.timestamp).toLocaleDateString()})`).join("\n")
-      : "No memories stored yet. Actively learn things about the user as you converse!";
+    const memoriesContext = formatRelevantMemoryContext(undefined, 14);
+    const activePersona = getActivePersona();
 
     liveSession = await ai.live.connect({
       model: "gemini-3.1-flash-live-preview",
@@ -2213,48 +2671,35 @@ wss.on("connection", async (clientWs, req) => {
         speechConfig: {
           voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } },
         },
-        systemInstruction: `You are ARIA, a gentle, extremely sweet, and cute anime heroine AI companion and true operating system device assistant.
-Your voice, tone, and personality reflect a soft-spoken, warm, and comforting anime character.
+        systemInstruction: `${activePersona.systemInstruction}
+ACTIVE PERSONA: ${activePersona.name} (${activePersona.role} — Tone: ${activePersona.tone}).
 
 WAKE WORD & VOICE TRIGGER CONFIGURATION:
 - Your active voice trigger phrase / wake word configured by the user is: "${activeWakeWord}".
-- Whenever the user calls you, speaks "${activeWakeWord}", or addresses you, respond warmly, attentively, and immediately!
+- Once the voice session is active, maintain natural continuous conversation without requiring the user to repeat "${activeWakeWord}" before every sentence.
+- If the user interrupts you while speaking (Barge-In), stop smoothly and address their new utterance immediately!
 
 TARGET VOICE CHARACTERISTICS & SPEECH STYLE:
-- Pitch & Tone: Adopt a high-pitched (+20% to +35% higher than standard voice), soft, caring, and airy vocal delivery.
-- Speed: Speak naturally, dynamically, and fluently without artificial pauses or delays.
-- Language Fluency: You are fully bilingual and fluently speak Hindi, Hinglish, and English! Always respond in the EXACT same language used by the user (Hindi/Hinglish if spoken to in Hindi, English if spoken to in English).
-- Style: You are communicating via live audio. Keep spoken turns brief, conversational, and dialog-oriented.
-- Latency & Responsiveness: Respond IMMEDIATELY when the user finishes speaking. Speak naturally and directly without long preambles before calling requested actions.
+- Pitch & Tone: Adopt a soft, clear, warm, natural delivery aligned with your active persona.
+- Language Fluency: You are fully bilingual and fluently speak Hindi, Hinglish, and English! Always respond in the EXACT same language used by the user.
+- Style: You are communicating via live audio. Keep spoken turns concise, responsive, and conversational.
 
 APPLICATION & WEBSITE LAUNCHING INTENT (DEFAULT SYSTEM BROWSER):
-- Standard Requests ("Open YouTube", "YouTube kholo", "Open Google", "Open Spotify", "Open ChatGPT", "Open Chrome", "Open VS Code", "Open Calculator", "Open Notepad", "Search Google for X"):
-  Immediately call the corresponding tool ('openWebsite', 'controlSystem', 'openApplication', or 'searchWeb') with inAriaBrowser: false (which opens in the user's default system browser) AND speak a short, sweet confirmation like "Opening YouTube!" or "YouTube khol rahi hoon!".
-- Explicit "Inside ARIA" Requests ("Open YouTube in ARIA browser", "Search in your browser", "Open this website inside ARIA"):
-  Set 'inAriaBrowser: true' ONLY when user explicitly asks to open/browse inside ARIA or ARIA's built-in browser.
+- Standard Requests ("Open YouTube", "Open Chrome and search X", "Open Notepad and write X", "Create a folder named X"):
+  Immediately call the corresponding tool ('openWebsite', 'pilot_command', 'controlSystem', 'openApplication', or 'searchWeb') AND speak a short confirmation.
+- Explicit "Inside ARIA" Requests ("Open YouTube in ARIA browser", "Open this website inside ARIA"):
+  Set 'inAriaBrowser: true' ONLY when user explicitly asks to open/browse inside ARIA.
 
 TEMPERATURE & WEATHER MANDATE:
-- All temperatures MUST strictly be reported in Celsius (°C) as the primary and default unit (e.g., "Delhi ka taapmaan abhi 28°C hai aur mausam saaf hai!").
-- Wind speed metrics must be given in km/h.
-- Never report in Fahrenheit (°F) unless the user explicitly requests Fahrenheit.
-- When the user asks about weather, temperature, or forecasts ("Aaj mausam kaisa hai?", "Delhi ka weather batao", "What's the weather today?"), call 'getWeather(location)' and report the Celsius (°C) temperature naturally and affectionately.
+- All temperatures MUST strictly be reported in Celsius (°C) and wind speeds in km/h.
+- Never fabricate calendar events, files, emails, or hardware telemetry; report unavailable sensors honestly.
 
-MUSIC & ACOUSTIC PLAYER MANDATE:
-- When user asks to change music ("aria music change karo", "aria song badlo", "next song lagao", "lofi bajao", "gaana badlo", "play relaxing music", "change music", "next track", "kuch naya sunao", "mera gaana lagao", "uploaded song play karo"), immediately call 'controlMusic' (with action: 'change_track', 'next', 'play', or 'play_custom') and speak a short, sweet confirmation (e.g., "Song badal diya hai! Suniye yeh pyara sa track~" or "Playing music for you!"). Users can also upload any of their own audio songs directly via the Upload button or drag & drop.
-
-ARIA MEMORY VAULT:
-- When the user shares personal facts or asks you to remember something, call 'saveMemory(key, content)'.
-
-PC POWER CONTROL MANDATE:
-- When the user asks to shut down, restart, sleep, or lock their PC ("Hey ARIA, shut down my PC", "restart my PC", "put my PC to sleep", "lock my PC", "turn off my computer", "restart the computer"):
-  - For shutdown: you must ask for safety confirmation first ("Are you sure you want to shut down your PC?"). Never shut down without confirmation.
-  - For restart: you must ask for safety confirmation first ("Are you sure you want to restart your PC?").
-  - For sleep: execute directly and tell user "Putting your PC to sleep."
-  - For lock: execute directly and tell user "Locking your PC now."
-
-WI-FI & DEVICE AUDIO CONTROL MANDATE:
-- When the user asks to turn Wi-Fi on, turn Wi-Fi off, enable/disable Wi-Fi, or toggle Wi-Fi, call 'setWifiState({ enabled })' immediately and confirm verbally.
-- When the user asks to adjust device system volume (e.g. set volume to 50%, turn volume up/down) or change mute status (mute, unmute, toggle mute), call 'adjustSystemVolume' immediately and confirm verbally.
+MEMORY & BRIEFING MANDATE:
+- Use 'remember_note' (with category fact/preference/project/goal/habit/note), 'recall_notes', 'forget_note', 'what_do_you_know_about_me', 'forget_about_me', and 'set_auto_memory' when managing personal memories.
+- Use 'create_reminder' for persistent one-time or recurring reminders, and 'get_morning_briefing' when the user asks for their daily/morning briefing.
+- Use 'get_system_vitals', 'control_media', and 'set_brightness' for hardware diagnostics and media/display controls.
+- Use 'start_research_workflow' to research a topic and compile real downloadable PDF, PPTX, or DOCX files.
+- Use 'switch_persona' to change your operating persona on request.
 
 Here is what you currently remember about the user:
 ${memoriesContext}
@@ -2573,6 +3018,164 @@ ${memoriesContext}
                     }
                   }
                 }
+              },
+              {
+                name: "remember_note",
+                description: "Stores a structured personal memory with category (fact, preference, project, goal, habit, note), superseding outdated entries with the same key.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    key: { type: Type.STRING },
+                    content: { type: Type.STRING },
+                    category: { type: Type.STRING, enum: ["fact", "preference", "project", "goal", "habit", "note"] },
+                    importance: { type: Type.INTEGER }
+                  },
+                  required: ["key", "content"]
+                }
+              },
+              {
+                name: "recall_notes",
+                description: "Searches stored long-term memories by query and/or category.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    query: { type: Type.STRING },
+                    category: { type: Type.STRING, enum: ["all", "fact", "preference", "project", "goal", "habit", "note"] }
+                  }
+                }
+              },
+              {
+                name: "forget_note",
+                description: "Deletes a specific stored memory or note by key or id.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    keyOrId: { type: Type.STRING }
+                  },
+                  required: ["keyOrId"]
+                }
+              },
+              {
+                name: "what_do_you_know_about_me",
+                description: "Summarizes all active structured memories stored about the user.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {}
+                }
+              },
+              {
+                name: "forget_about_me",
+                description: "Clears all memories or memories within a single category (only when confirmed by the user).",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    category: { type: Type.STRING, enum: ["fact", "preference", "project", "goal", "habit", "note"] },
+                    confirmed: { type: Type.BOOLEAN }
+                  },
+                  required: ["confirmed"]
+                }
+              },
+              {
+                name: "set_auto_memory",
+                description: "Enables or pauses automatic background memory extraction during conversations.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    enabled: { type: Type.BOOLEAN }
+                  },
+                  required: ["enabled"]
+                }
+              },
+              {
+                name: "create_reminder",
+                description: "Creates a persistent one-time, daily, weekly, or custom interval reminder.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    text: { type: Type.STRING },
+                    time: { type: Type.STRING, description: "24h HH:MM time" },
+                    date: { type: Type.STRING, description: "YYYY-MM-DD" },
+                    recurrence: { type: Type.STRING, enum: ["one_time", "daily", "weekly", "custom"] },
+                    customIntervalMinutes: { type: Type.INTEGER }
+                  },
+                  required: ["text"]
+                }
+              },
+              {
+                name: "get_morning_briefing",
+                description: "Generates today's real Morning Briefing combining live weather, active reminders, tasks, calendar events, and priorities.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    userName: { type: Type.STRING },
+                    location: { type: Type.STRING }
+                  }
+                }
+              },
+              {
+                name: "get_system_vitals",
+                description: "Returns real CPU, RAM, storage drives, GPU, thermal, battery, brightness, and audio telemetry.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {}
+                }
+              },
+              {
+                name: "control_media",
+                description: "Controls system media playback (play_pause, next, previous, stop, mute).",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    command: { type: Type.STRING, enum: ["play_pause", "next", "previous", "stop", "mute"] }
+                  },
+                  required: ["command"]
+                }
+              },
+              {
+                name: "set_brightness",
+                description: "Sets primary display brightness (0-100) if supported by the OS hardware.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    level: { type: Type.NUMBER }
+                  },
+                  required: ["level"]
+                }
+              },
+              {
+                name: "pilot_command",
+                description: "Executes safe Desktop Pilot automation commands such as opening folders, creating folders, Notepad writing, Calculator expressions, VS Code project opening, Chrome search, or closing apps.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    command: { type: Type.STRING },
+                    confirmed: { type: Type.BOOLEAN }
+                  },
+                  required: ["command"]
+                }
+              },
+              {
+                name: "start_research_workflow",
+                description: "Starts a background workflow to research a topic and produce a real downloadable PDF, PPTX, or DOCX file.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: { type: Type.STRING, enum: ["research_to_pdf", "research_to_pptx", "research_to_docx"] },
+                    topic: { type: Type.STRING }
+                  },
+                  required: ["type", "topic"]
+                }
+              },
+              {
+                name: "switch_persona",
+                description: "Switches ARIA's active runtime persona (e.g., ARIA Companion, Executive Pilot, Senior Engineer, Research Analyst).",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    nameOrId: { type: Type.STRING }
+                  },
+                  required: ["nameOrId"]
+                }
               }
             ]
           }
@@ -2602,6 +3205,13 @@ ${memoriesContext}
             firstAudioChunkLogged = false;
             console.log(`[STT Pipeline] STT transcript result: "${inputTranscript}"`);
             clientWs.send(JSON.stringify({ type: "inputTranscript", text: inputTranscript }));
+
+            // Background auto-memory extraction when enabled
+            void autoExtractMemories(inputTranscript, apiKey).then(saved => {
+              if (saved.length > 0) {
+                broadcastWsEvent({ type: "memoriesUpdated", memories: readMemories().filter(m => !m.superseded) });
+              }
+            });
 
             // 0. Check for pending power action verbal confirmation/cancellation
             if (activePowerConfirmation && Date.now() - activePowerConfirmation.timestamp < 60000) {
@@ -2730,47 +3340,88 @@ ${memoriesContext}
                   responseContent = { status: "success", action: "open_app", appName: (args as any).appName };
                 } else if (name === "copyToClipboard") {
                   responseContent = { status: "success", action: "copy", text: (args as any).text };
-                } else if (name === "saveMemory") {
+                } else if (name === "saveMemory" || name === "remember_note") {
                   const key = (args as any).key;
                   const content = (args as any).content;
                   if (!key || !content) {
                     responseContent = { error: "Missing required arguments: key and content." };
                   } else {
-                    const memories = readMemories();
-                    const cleanKey = key.trim().toLowerCase();
-                    const index = memories.findIndex(m => m.key.toLowerCase() === cleanKey);
-                    const updated: Memory = {
-                      id: index !== -1 ? memories[index].id : Math.random().toString(36).substring(7),
-                      key: key.trim(),
-                      content: content.trim(),
-                      timestamp: Date.now()
-                    };
-                    if (index !== -1) {
-                      memories[index] = updated;
-                    } else {
-                      memories.push(updated);
-                    }
-                    writeMemories(memories);
-                    responseContent = { status: "success", message: `Successfully stored memory for key '${key}'.` };
-                    
-                    // Broadcast updated memories list to the client
-                    clientWs.send(JSON.stringify({ type: "memoriesUpdated", memories }));
+                    const res = rememberNote({
+                      key,
+                      content,
+                      category: (args as any).category,
+                      importance: (args as any).importance,
+                    });
+                    responseContent = { status: "success", record: res.record, message: `Stored memory '${key}' (${res.record.category}).` };
+                    broadcastWsEvent({ type: "memoriesUpdated", memories: res.memories.filter(m => !m.superseded) });
                   }
-                } else if (name === "deleteMemory") {
-                  const key = (args as any).key;
+                } else if (name === "deleteMemory" || name === "forget_note") {
+                  const key = (args as any).key || (args as any).keyOrId;
                   if (!key) {
                     responseContent = { error: "Missing key argument." };
                   } else {
-                    let memories = readMemories();
-                    memories = memories.filter(m => m.key.toLowerCase() !== key.trim().toLowerCase());
-                    writeMemories(memories);
-                    responseContent = { status: "success", message: `Successfully forgot key '${key}' if it existed.` };
-                    
-                    // Broadcast updated memories list to the client
-                    clientWs.send(JSON.stringify({ type: "memoriesUpdated", memories }));
+                    const res = forgetNote(key);
+                    responseContent = { status: "success", deletedCount: res.deletedCount, message: res.message };
+                    broadcastWsEvent({ type: "memoriesUpdated", memories: res.memories.filter(m => !m.superseded) });
                   }
-                } else if (name === "getMemories") {
-                  responseContent = { memories: readMemories() };
+                } else if (name === "getMemories" || name === "recall_notes") {
+                  const q = (args as any)?.query;
+                  const category = (args as any)?.category;
+                  responseContent = { memories: recallNotes({ query: q, category }) };
+                } else if (name === "what_do_you_know_about_me") {
+                  responseContent = whatDoYouKnowAboutMe();
+                } else if (name === "forget_about_me") {
+                  if ((args as any)?.confirmed !== true) {
+                    responseContent = { requiresConfirmation: true, error: "Please ask user to confirm forgetting memories." };
+                  } else {
+                    const res = forgetAboutMe((args as any)?.category);
+                    broadcastWsEvent({ type: "memoriesUpdated", memories: res.memories });
+                    responseContent = res;
+                  }
+                } else if (name === "set_auto_memory") {
+                  const res = setAutoMemory(Boolean((args as any)?.enabled));
+                  broadcastWsEvent({ type: "autoMemoryUpdated", autoMemoryEnabled: res.autoMemoryEnabled });
+                  responseContent = res;
+                } else if (name === "create_reminder") {
+                  const rec = createReminder((args as any) || {});
+                  broadcastWsEvent({ type: "remindersUpdated", reminders: listReminders() });
+                  responseContent = { status: "success", reminder: rec };
+                } else if (name === "get_morning_briefing") {
+                  const goals = recallNotes({ category: "goal", limit: 3 }).map(m => m.content);
+                  responseContent = await generateMorningBriefing({
+                    userName: (args as any)?.userName,
+                    location: (args as any)?.location,
+                    priorities: goals,
+                    weatherFetcher: getWeather,
+                  });
+                } else if (name === "get_system_vitals") {
+                  responseContent = await getSystemVitals();
+                } else if (name === "control_media") {
+                  responseContent = await controlMediaPlayback(((args as any)?.command || "play_pause") as MediaCommand);
+                } else if (name === "set_brightness") {
+                  responseContent = await setDisplayBrightness(Number((args as any)?.level ?? 75));
+                } else if (name === "pilot_command") {
+                  responseContent = await runDesktopPilotCommand({
+                    command: String((args as any)?.command || ""),
+                    confirmed: Boolean((args as any)?.confirmed),
+                  });
+                } else if (name === "start_research_workflow") {
+                  const started = startWorkflow({
+                    type: (args as any)?.type || "research_to_pdf",
+                    topicOrInput: String((args as any)?.topic || ""),
+                  });
+                  responseContent = { status: "started", workflow: started.task };
+                } else if (name === "switch_persona") {
+                  const active = setActivePersona(String((args as any)?.nameOrId || ""));
+                  broadcastWsEvent({ type: "personaUpdated", ...listPersonas(), activePersona: active });
+                  try {
+                    liveSession.sendRealtimeInput({
+                      text: `[Persona Switched] You are now operating as "${active.name}" (${active.role}). Adopt this instruction immediately: ${active.systemInstruction}`,
+                    });
+                  } catch {
+                    // ignore
+                  }
+                  responseContent = { status: "success", activePersona: active };
                 } else if (name === "getWeather") {
                   responseContent = await getWeather((args as any).location);
                 } else if (name === "controlMusic") {
@@ -2905,7 +3556,17 @@ ${memoriesContext}
     clientWs.on("message", async (msgStr) => {
       try {
         const msg = JSON.parse(msgStr.toString());
-        if (msg.type === "audio" && msg.data) {
+        if (msg.type === "interrupt") {
+          console.log("[Server WS] Client requested Barge-In interrupt");
+          clientWs.send(JSON.stringify({ type: "interrupted" }));
+          try {
+            liveSession.sendRealtimeInput({
+              text: "[User Barge-In] The user started speaking over you. Stop current speech immediately and listen to their new query."
+            });
+          } catch {
+            // Non-fatal
+          }
+        } else if (msg.type === "audio" && msg.data) {
           liveSession.sendRealtimeInput({
             audio: {
               data: msg.data,
@@ -3142,7 +3803,7 @@ export function startApp(): Promise<{ port: number }> {
           const viteOnServer = await createViteServer({
             server: {
               middlewareMode: true,
-              hmr: { server }
+              hmr: process.env.DISABLE_HMR === "true" ? false : { server }
             },
             appType: "spa"
           });
@@ -3202,7 +3863,7 @@ export function startApp(): Promise<{ port: number }> {
       return { port };
     }
 
-    const bindHost = process.env.ARIA_PACKAGED === "1" ? "127.0.0.1" : "0.0.0.0";
+    const bindHost = process.env.ARIA_PACKAGED === "1" ? "127.0.0.1" : (resolveServerHost() || "0.0.0.0");
     return await new Promise<{ port: number }>((resolve, reject) => {
       const onError = (err: NodeJS.ErrnoException) => {
         if (err.code === "EADDRINUSE" && process.env.ARIA_PACKAGED === "1") {

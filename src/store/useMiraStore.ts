@@ -34,11 +34,19 @@ export interface NoteItem {
   createdAt: number;
 }
 
+export type MemoryCategory = "fact" | "preference" | "project" | "goal" | "habit" | "note";
+
 export interface MemoryItem {
   id: string;
   key: string;
   content: string;
+  category?: MemoryCategory;
+  importance?: number;
+  autoExtracted?: boolean;
+  superseded?: boolean;
+  tags?: string[];
   timestamp: number;
+  updatedAt?: number;
 }
 
 export interface BrowserTab {
@@ -62,10 +70,15 @@ export interface TimerItem {
   status: "running" | "paused" | "completed";
 }
 
+export type ReminderRecurrence = "one_time" | "daily" | "weekly" | "custom";
+
 export interface ReminderItem {
   id: string;
   text: string;
   time?: string; // "HH:MM" or similar
+  date?: string;
+  recurrence?: ReminderRecurrence;
+  customIntervalMinutes?: number;
   completed: boolean;
   createdAt: number;
 }
@@ -79,6 +92,71 @@ export interface CalendarEventItem {
   completed: boolean;
   createdAt: number;
 }
+
+export interface WorkflowTaskItem {
+  id: string;
+  type: string;
+  title: string;
+  input: string;
+  provider: "gemini" | "deepseek";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  progress: number;
+  steps: { id: string; label: string; status: string }[];
+  artifact?: {
+    filename: string;
+    format: string;
+    downloadUrl: string;
+    sizeBytes: number;
+  };
+  result?: any;
+  error?: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface PersonaItem {
+  id: string;
+  name: string;
+  role: string;
+  tone: string;
+  systemInstruction: string;
+  isDefault: boolean;
+}
+
+export interface DynamicSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  triggerPhrase: string;
+  enabled: boolean;
+  permissions: string[];
+  steps: { type: string; input: string }[];
+}
+
+export interface DetectedUiElementItem {
+  label: string;
+  role: string;
+  description: string;
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+}
+
+export interface VisionAnalysisItem {
+  mode: "screen" | "camera";
+  summary: string;
+  visibleApp: string;
+  detectedText: string;
+  errorsFound: string;
+  codeExplanation: string;
+  uiElements: DetectedUiElementItem[];
+  sceneObjects: string[];
+  presenceDetected: boolean;
+  analyzedAt: string;
+}
+
+export type VisualProjectId = "none" | "orbital" | "sentinel_globe" | "schematic" | "edith" | "digital_twin";
 
 export type YouTubeExecutionStatus = 
   | "idle" 
@@ -207,13 +285,53 @@ interface MiraState {
   isMicDenied: boolean;
   setIsMicDenied: (denied: boolean) => void;
   
-  // Audio state
+  // Audio & Advanced Voice state
   inputVolume: number; // 0 to 1
   miraVolume: number; // 0 to 1
+  micCalibrating: boolean;
+  noiseFloor: number;
+  voiceActivity: boolean;
+  continuousConversation: boolean;
+  reconnectAttempt: number;
+  bargeInCount: number;
+  setVoiceTelemetry: (updates: Partial<{
+    micCalibrating: boolean;
+    noiseFloor: number;
+    voiceActivity: boolean;
+    continuousConversation: boolean;
+    reconnectAttempt: number;
+    bargeInCount: number;
+  }>) => void;
 
   // Voice Listening parameters
   wakeWord: string;
   setWakeWord: (wakeWord: string) => void;
+
+  // Advanced Intelligence Add-ons (Optional Overlays & Modules)
+  showFloatingOrb: boolean;
+  setShowFloatingOrb: (show: boolean) => void;
+  showCommandCenter: boolean;
+  setShowCommandCenter: (show: boolean) => void;
+  activeVisualProject: VisualProjectId;
+  setActiveVisualProject: (proj: VisualProjectId) => void;
+  autoMemoryEnabled: boolean;
+  setAutoMemoryEnabled: (enabled: boolean) => void;
+  workflows: WorkflowTaskItem[];
+  setWorkflows: (workflows: WorkflowTaskItem[]) => void;
+  upsertWorkflow: (workflow: WorkflowTaskItem) => void;
+  personas: PersonaItem[];
+  activePersonaId: string;
+  setPersonasState: (personas: PersonaItem[], activePersonaId: string) => void;
+  skills: DynamicSkillItem[];
+  setSkills: (skills: DynamicSkillItem[]) => void;
+  dueReminderAlert: ReminderItem | null;
+  setDueReminderAlert: (reminder: ReminderItem | null) => void;
+  visionAnalysis: VisionAnalysisItem | null;
+  setVisionAnalysis: (analysis: VisionAnalysisItem | null) => void;
+  cameraActive: boolean;
+  setCameraActive: (active: boolean) => void;
+  cameraPresenceEnabled: boolean;
+  setCameraPresenceEnabled: (enabled: boolean) => void;
 
   // Browser state
   browserTabs: BrowserTab[];
@@ -305,9 +423,11 @@ interface MiraState {
   addTimer: (durationSeconds: number, label?: string) => void;
   deleteTimer: (id: string) => void;
   updateTimer: (id: string, updates: Partial<TimerItem>) => void;
-  addReminder: (text: string, time?: string) => void;
+  addReminder: (text: string, time?: string, recurrence?: ReminderRecurrence, customIntervalMinutes?: number) => void;
+  setReminders: (reminders: ReminderItem[]) => void;
   deleteReminder: (id: string) => void;
   toggleReminder: (id: string) => void;
+  setCalendarEvents: (events: CalendarEventItem[]) => void;
   addCalendarEvent: (title: string, date: string, time: string, description?: string) => void;
   deleteCalendarEvent: (id: string) => void;
   toggleCalendarEvent: (id: string) => void;
@@ -353,7 +473,45 @@ export const useMiraStore = create<MiraState>((set) => ({
   isMicDenied: false,
   inputVolume: 0,
   miraVolume: 0,
+  micCalibrating: false,
+  noiseFloor: 0.015,
+  voiceActivity: false,
+  continuousConversation: true,
+  reconnectAttempt: 0,
+  bargeInCount: 0,
+  setVoiceTelemetry: (updates) => set((state) => ({ ...state, ...updates })),
   wakeWord: (typeof window !== "undefined" && localStorage.getItem("mira_user_wake_word")) || "Hey ARIA",
+
+  showFloatingOrb: false,
+  setShowFloatingOrb: (showFloatingOrb) => set({ showFloatingOrb }),
+  showCommandCenter: false,
+  setShowCommandCenter: (showCommandCenter) => set({ showCommandCenter }),
+  activeVisualProject: "none",
+  setActiveVisualProject: (activeVisualProject) => set({ activeVisualProject }),
+  autoMemoryEnabled: true,
+  setAutoMemoryEnabled: (autoMemoryEnabled) => set({ autoMemoryEnabled }),
+  workflows: [],
+  setWorkflows: (workflows) => set({ workflows }),
+  upsertWorkflow: (workflow) => set((state) => {
+    const idx = state.workflows.findIndex((w) => w.id === workflow.id);
+    if (idx === -1) return { workflows: [workflow, ...state.workflows] };
+    const next = [...state.workflows];
+    next[idx] = workflow;
+    return { workflows: next };
+  }),
+  personas: [],
+  activePersonaId: "aria-companion",
+  setPersonasState: (personas, activePersonaId) => set({ personas, activePersonaId }),
+  skills: [],
+  setSkills: (skills) => set({ skills }),
+  dueReminderAlert: null,
+  setDueReminderAlert: (dueReminderAlert) => set({ dueReminderAlert }),
+  visionAnalysis: null,
+  setVisionAnalysis: (visionAnalysis) => set({ visionAnalysis }),
+  cameraActive: false,
+  setCameraActive: (cameraActive) => set({ cameraActive }),
+  cameraPresenceEnabled: false,
+  setCameraPresenceEnabled: (cameraPresenceEnabled) => set({ cameraPresenceEnabled }),
   pendingConfirmation: null,
 
   // Browser state defaults
@@ -401,21 +559,11 @@ export const useMiraStore = create<MiraState>((set) => ({
     }
   },
 
-  // Assistant device scheduler state defaults
+  // Assistant device scheduler state defaults (zero hardcoded mock calendar items)
   alarms: [],
   timers: [],
   reminders: [],
-  calendarEvents: [
-    {
-      id: "cal-welcome",
-      title: "Team Sync & System Review",
-      date: new Date(Date.now() + 86400000).toISOString().split("T")[0],
-      time: "19:00",
-      description: "Automated event created for tomorrow at 7 PM",
-      completed: false,
-      createdAt: Date.now()
-    }
-  ],
+  calendarEvents: [],
 
   // Action plan tracking state
   currentActionPlan: null,
@@ -568,8 +716,9 @@ export const useMiraStore = create<MiraState>((set) => ({
     timers: state.timers.map((t) => t.id === id ? { ...t, ...updates } : t)
   })),
 
-  addReminder: (text, time) => set((state) => ({
-    reminders: [...state.reminders, { id: Math.random().toString(36).substring(7), text, time, completed: false, createdAt: Date.now() }]
+  setReminders: (reminders) => set({ reminders }),
+  addReminder: (text, time, recurrence = "one_time", customIntervalMinutes) => set((state) => ({
+    reminders: [...state.reminders, { id: Math.random().toString(36).substring(7), text, time, recurrence, customIntervalMinutes, completed: false, createdAt: Date.now() }]
   })),
   deleteReminder: (id) => set((state) => ({
     reminders: state.reminders.filter((r) => r.id !== id)
@@ -579,6 +728,7 @@ export const useMiraStore = create<MiraState>((set) => ({
   })),
 
   // Calendar Event implementations
+  setCalendarEvents: (calendarEvents) => set({ calendarEvents }),
   addCalendarEvent: (title, date, time, description) => set((state) => ({
     calendarEvents: [
       ...state.calendarEvents,

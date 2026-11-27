@@ -42,6 +42,12 @@ const bridge: AriaDesktopBridge = {
   showNotification: (title: string, body: string) => ipcRenderer.invoke("desktop:showNotification", { title, body }),
   readClipboard: () => ipcRenderer.invoke("desktop:readClipboard"),
   writeClipboard: (text: string) => ipcRenderer.invoke("desktop:writeClipboard", text),
+  getSystemVitals: () => ipcRenderer.invoke("desktop:getSystemVitals"),
+  setDisplayBrightness: (level: number) => ipcRenderer.invoke("desktop:setDisplayBrightness", level),
+  controlMediaPlayback: (command) => ipcRenderer.invoke("desktop:controlMediaPlayback", command),
+  closeApplication: (appName: string) => ipcRenderer.invoke("desktop:closeApplication", appName),
+  listOpenWindows: () => ipcRenderer.invoke("desktop:listOpenWindows"),
+  switchWindow: (titleOrApp: string) => ipcRenderer.invoke("desktop:switchWindow", titleOrApp),
 
   // Window Controls
   minimizeWindow: () => ipcRenderer.send("window:minimize"),

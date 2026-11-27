@@ -13,9 +13,12 @@ import {
   Pause, 
   RotateCcw, 
   CheckCircle, 
-  Circle 
+  Circle,
+  Sun,
+  Repeat
 } from "lucide-react";
-import { useMiraStore } from "../../store/useMiraStore";
+import { useMiraStore, ReminderRecurrence } from "../../store/useMiraStore";
+import { loadUserProfile } from "../../lib/profileService";
 
 interface ClockWidgetProps {
   onClose: () => void;
@@ -32,13 +35,14 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
     deleteTimer,
     updateTimer,
     reminders,
-    addReminder,
+    setReminders,
     deleteReminder,
     toggleReminder,
     calendarEvents,
-    addCalendarEvent,
+    setCalendarEvents,
     deleteCalendarEvent,
-    toggleCalendarEvent
+    toggleCalendarEvent,
+    userLocation
   } = useMiraStore();
 
   const [activeTab, setActiveTab] = useState<"clock" | "calendar" | "alarms" | "timers" | "reminders">("clock");
@@ -51,14 +55,54 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
   const [timerLabel, setTimerLabel] = useState("");
   const [reminderText, setReminderText] = useState("");
   const [reminderTime, setReminderTime] = useState("");
+  const [reminderRecurrence, setReminderRecurrence] = useState<ReminderRecurrence>("one_time");
+  const [customIntervalMins, setCustomIntervalMins] = useState("60");
   const [eventTitle, setEventTitle] = useState("");
   const [eventDate, setEventDate] = useState(new Date(Date.now() + 86400000).toISOString().split("T")[0]);
   const [eventTime, setEventTime] = useState("19:00");
+  const [showBriefing, setShowBriefing] = useState(false);
+  const [briefingData, setBriefingData] = useState<any>(null);
+  const [briefingLoading, setBriefingLoading] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    Promise.all([
+      fetch("/api/reminders").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/calendar-events").then((r) => (r.ok ? r.json() : null))
+    ])
+      .then(([remData, evtData]) => {
+        if (Array.isArray(remData)) setReminders(remData);
+        if (Array.isArray(evtData)) setCalendarEvents(evtData);
+      })
+      .catch(() => {});
+  }, [setReminders, setCalendarEvents]);
+
+  const handleLoadBriefing = async () => {
+    if (showBriefing) {
+      setShowBriefing(false);
+      return;
+    }
+    setShowBriefing(true);
+    setBriefingLoading(true);
+    try {
+      const profile = await loadUserProfile().catch(() => null);
+      const params = new URLSearchParams();
+      if (profile?.name) params.set("userName", profile.name);
+      if (userLocation?.city) params.set("location", userLocation.city);
+      const res = await fetch(`/api/briefing?${params.toString()}`);
+      if (res.ok) {
+        setBriefingData(await res.json());
+      }
+    } catch (err) {
+      console.warn("Failed loading morning briefing:", err);
+    } finally {
+      setBriefingLoading(false);
+    }
+  };
 
   const formattedTime = currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const formattedDate = currentTime.toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
@@ -84,19 +128,85 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
     setTimerLabel("");
   };
 
-  const handleAddReminderSubmit = (e: React.FormEvent) => {
+  const handleAddReminderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reminderText.trim()) return;
-    addReminder(reminderText.trim(), reminderTime || undefined);
+    const intervalNum = reminderRecurrence === "custom" ? Math.max(1, parseInt(customIntervalMins || "60", 10) || 60) : undefined;
+    try {
+      const res = await fetch("/api/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: reminderText.trim(),
+          time: reminderTime || undefined,
+          recurrence: reminderRecurrence,
+          customIntervalMinutes: intervalNum
+        })
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setReminders([created, ...reminders]);
+      }
+    } catch {
+      useMiraStore.getState().addReminder(reminderText.trim(), reminderTime || undefined, reminderRecurrence, intervalNum);
+    }
     setReminderText("");
     setReminderTime("");
   };
 
-  const handleAddCalendarSubmit = (e: React.FormEvent) => {
+  const handleToggleReminderPersist = async (id: string, currentCompleted: boolean) => {
+    toggleReminder(id);
+    try {
+      await fetch(`/api/reminders/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ completed: !currentCompleted })
+      });
+    } catch {}
+  };
+
+  const handleDeleteReminderPersist = async (id: string) => {
+    deleteReminder(id);
+    try {
+      await fetch(`/api/reminders/${id}`, { method: "DELETE" });
+    } catch {}
+  };
+
+  const handleAddCalendarSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!eventTitle.trim()) return;
-    addCalendarEvent(eventTitle.trim(), eventDate || "Tomorrow", eventTime || "19:00");
+    try {
+      const res = await fetch("/api/calendar-events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: eventTitle.trim(),
+          date: eventDate || new Date().toISOString().split("T")[0],
+          time: eventTime || "19:00"
+        })
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setCalendarEvents([...calendarEvents, created]);
+      }
+    } catch {
+      useMiraStore.getState().addCalendarEvent(eventTitle.trim(), eventDate || "Tomorrow", eventTime || "19:00");
+    }
     setEventTitle("");
+  };
+
+  const handleToggleCalendarPersist = async (id: string) => {
+    toggleCalendarEvent(id);
+    try {
+      await fetch(`/api/calendar-events/${id}`, { method: "PATCH" });
+    } catch {}
+  };
+
+  const handleDeleteCalendarPersist = async (id: string) => {
+    deleteCalendarEvent(id);
+    try {
+      await fetch(`/api/calendar-events/${id}`, { method: "DELETE" });
+    } catch {}
   };
 
   const formatTimerTime = (secs: number) => {
@@ -106,7 +216,7 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
   };
 
   return (
-    <div id="mira-clock-widget" className="bg-zinc-950/95 border border-white/[0.08] backdrop-blur-[24px] rounded-3xl p-6 w-[420px] shadow-[0_20px_50px_rgba(0,0,0,0.5)] relative text-white transition-all">
+    <div id="mira-clock-widget" className="bg-zinc-950/95 border border-white/[0.08] backdrop-blur-[24px] rounded-3xl p-6 w-[430px] shadow-[0_20px_50px_rgba(0,0,0,0.5)] relative text-white transition-all max-h-[88vh] overflow-y-auto custom-scrollbar">
       <button 
         onClick={onClose} 
         className="absolute top-4 right-4 text-zinc-400 hover:text-white transition-colors cursor-pointer p-1 rounded-lg hover:bg-white/5"
@@ -116,10 +226,48 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
       </button>
 
       {/* Widget Header */}
-      <div className="mb-4">
-        <h3 className="text-xs font-semibold tracking-widest text-indigo-400 font-mono uppercase">system_time_matrix</h3>
-        <p className="text-[10px] text-zinc-500 font-mono uppercase mt-0.5">aria native alarms, timers, calendar & schedule</p>
+      <div className="mb-3 flex items-start justify-between pr-8">
+        <div>
+          <h3 className="text-xs font-semibold tracking-widest text-indigo-400 font-mono uppercase">system_time_matrix</h3>
+          <p className="text-[10px] text-zinc-500 font-mono uppercase mt-0.5">aria native alarms, timers, calendar & schedule</p>
+        </div>
+        <button
+          onClick={handleLoadBriefing}
+          className={`px-2.5 py-1 rounded-lg text-[10px] font-mono flex items-center gap-1.5 border transition-all cursor-pointer shrink-0 ${
+            showBriefing
+              ? "bg-amber-500/20 border-amber-400/40 text-amber-200"
+              : "bg-white/5 border-white/10 text-zinc-300 hover:text-white"
+          }`}
+          title="Open Morning Briefing"
+        >
+          <Sun className="w-3 h-3 text-amber-400" />
+          <span>Briefing</span>
+        </button>
       </div>
+
+      {/* Collapsible Live Morning Briefing Drawer */}
+      {showBriefing && (
+        <div className="mb-4 p-3 rounded-2xl bg-indigo-500/10 border border-indigo-400/25 text-xs space-y-2">
+          {briefingLoading ? (
+            <div className="text-[11px] font-mono text-indigo-300 animate-pulse">Preparing live briefing...</div>
+          ) : briefingData ? (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-indigo-200">{briefingData.greeting}</span>
+                <span className="text-[10px] font-mono text-zinc-400">{briefingData.dateLabel}</span>
+              </div>
+              {briefingData.weather?.temperature_celsius && (
+                <div className="text-[11px] text-sky-200 font-mono">
+                  Weather ({briefingData.weather.location}): {briefingData.weather.temperature_celsius} — {briefingData.weather.condition}
+                </div>
+              )}
+              <p className="text-[11px] text-zinc-300 leading-relaxed">{briefingData.spokenSummary}</p>
+            </>
+          ) : (
+            <div className="text-[11px] text-zinc-400">Could not load briefing right now.</div>
+          )}
+        </div>
+      )}
 
       {/* Tab Navigation Pill Row */}
       <div className="flex gap-1 p-1 bg-white/5 rounded-xl border border-white/5 mb-5 text-[11px]">
@@ -212,7 +360,7 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
                 calendarEvents.map((evt) => (
                   <div key={evt.id} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/5 hover:bg-white/[0.05] transition-all">
                     <button
-                      onClick={() => toggleCalendarEvent(evt.id)}
+                      onClick={() => handleToggleCalendarPersist(evt.id)}
                       className="flex-1 flex items-start gap-3 text-left cursor-pointer"
                     >
                       <div className="shrink-0 mt-0.5">
@@ -240,7 +388,7 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
                       </div>
                     </button>
                     <button
-                      onClick={() => deleteCalendarEvent(evt.id)}
+                      onClick={() => handleDeleteCalendarPersist(evt.id)}
                       className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-all cursor-pointer shrink-0 ml-2"
                       title="Delete event"
                     >
@@ -458,7 +606,7 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
                 reminders.map((reminder) => (
                   <div key={reminder.id} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/5 hover:bg-white/[0.05] transition-all">
                     <button
-                      onClick={() => toggleReminder(reminder.id)}
+                      onClick={() => handleToggleReminderPersist(reminder.id, reminder.completed)}
                       className="flex-1 flex items-start gap-3.5 text-left cursor-pointer"
                     >
                       <div className="shrink-0 mt-0.5">
@@ -470,15 +618,25 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
                       </div>
                       <div className="flex flex-col">
                         <span className={`text-xs font-medium transition-all ${reminder.completed ? "text-zinc-500 line-through" : "text-white"}`}>{reminder.text}</span>
-                        {reminder.time && (
-                          <span className="text-[9px] text-indigo-300 font-mono mt-0.5 tracking-wider uppercase flex items-center gap-1">
-                            <Clock className="w-2.5 h-2.5 text-indigo-400" /> {reminder.time}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                          {reminder.time && (
+                            <span className="text-[9px] text-indigo-300 font-mono tracking-wider uppercase flex items-center gap-1">
+                              <Clock className="w-2.5 h-2.5 text-indigo-400" /> {reminder.time}
+                            </span>
+                          )}
+                          {reminder.recurrence && reminder.recurrence !== "one_time" && (
+                            <span className="text-[9px] text-violet-300 font-mono uppercase flex items-center gap-1 bg-violet-500/10 border border-violet-500/20 px-1.5 py-0.2 rounded">
+                              <Repeat className="w-2.5 h-2.5" />
+                              {reminder.recurrence === "custom" && reminder.customIntervalMinutes
+                                ? `Every ${reminder.customIntervalMinutes}m`
+                                : reminder.recurrence}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </button>
                     <button
-                      onClick={() => deleteReminder(reminder.id)}
+                      onClick={() => handleDeleteReminderPersist(reminder.id)}
                       className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-all cursor-pointer shrink-0 ml-2"
                       title="Delete reminder"
                     >
@@ -508,14 +666,37 @@ export default function ClockWidget({ onClose }: ClockWidgetProps) {
                   <Plus className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-zinc-500 font-mono uppercase tracking-wider">ALERT TIME (OPTIONAL):</span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] text-zinc-500 font-mono uppercase tracking-wider">TIME:</span>
                 <input
                   type="time"
                   value={reminderTime}
                   onChange={(e) => setReminderTime(e.target.value)}
                   className="bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl px-2 py-1 text-[10px] text-white outline-none transition-all font-mono w-24"
                 />
+                <select
+                  value={reminderRecurrence}
+                  onChange={(e) => setReminderRecurrence(e.target.value as ReminderRecurrence)}
+                  className="bg-zinc-900 border border-white/10 rounded-xl px-2 py-1 text-[10px] font-mono text-indigo-200 outline-none"
+                >
+                  <option value="one_time">One-time</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="custom">Custom interval</option>
+                </select>
+                {reminderRecurrence === "custom" && (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min="1"
+                      max="10080"
+                      value={customIntervalMins}
+                      onChange={(e) => setCustomIntervalMins(e.target.value)}
+                      className="w-16 bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-[10px] font-mono text-white outline-none"
+                    />
+                    <span className="text-[9px] text-zinc-500 font-mono">min</span>
+                  </div>
+                )}
               </div>
             </form>
           </div>

@@ -3,6 +3,7 @@
   "description": "A real-time voice-to-voice AI assistant featuring interactive conversation and live tool execution.",
   "requestFramePermissions": [
     "microphone",
+    "camera",
     "display-capture",
     "geolocation"
   ],

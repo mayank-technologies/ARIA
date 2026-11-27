@@ -94,6 +94,73 @@ export abstract class DesktopController {
     };
   }
 
+  async getSystemVitals(): Promise<any> {
+    const { getSystemVitals } = await import("../../server/systemVitals");
+    return getSystemVitals();
+  }
+
+  async setDisplayBrightness(level: number): Promise<ActionResult> {
+    const { setDisplayBrightness } = await import("../../server/systemVitals");
+    const res = await setDisplayBrightness(level);
+    return {
+      success: res.success,
+      action: "SET_DISPLAY_BRIGHTNESS",
+      message: res.message,
+      data: res,
+      platform: this.platform,
+    };
+  }
+
+  async controlMediaPlayback(command: "play_pause" | "next" | "previous" | "stop" | "mute"): Promise<ActionResult> {
+    const { controlMediaPlayback } = await import("../../server/systemVitals");
+    const res = await controlMediaPlayback(command);
+    return {
+      success: res.success,
+      action: "CONTROL_MEDIA_PLAYBACK",
+      message: res.message,
+      data: res,
+      platform: this.platform,
+    };
+  }
+
+  async closeApplication(appName: string): Promise<ActionResult> {
+    const { closeApplication } = await import("../../server/desktopPilot");
+    const res = await closeApplication(appName);
+    return {
+      success: res.success,
+      action: "CLOSE_APPLICATION",
+      message: res.message,
+      data: res.data,
+      platform: this.platform,
+    };
+  }
+
+  async listOpenWindows(): Promise<ActionResult> {
+    const { listOpenWindows } = await import("../../server/desktopPilot");
+    const res = await listOpenWindows();
+    return {
+      success: res.success,
+      action: "LIST_OPEN_WINDOWS",
+      message: res.message,
+      data: res.data,
+      error: res.permissionIssue,
+      platform: this.platform,
+    };
+  }
+
+  async switchWindow(titleOrApp: string): Promise<ActionResult> {
+    const { switchWindow } = await import("../../server/desktopPilot");
+    const res = await switchWindow(titleOrApp);
+    return {
+      success: res.success,
+      action: "SWITCH_WINDOW",
+      message: res.message,
+      data: res.data,
+      error: res.permissionIssue,
+      platform: this.platform,
+    };
+  }
+
   /**
    * Hardware power & battery state
    */
