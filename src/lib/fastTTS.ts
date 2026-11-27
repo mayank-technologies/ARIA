@@ -6,6 +6,7 @@
  */
 
 import latencyProfiler from "./latencyProfiler";
+import { useMiraStore } from "../store/useMiraStore";
 
 export interface FastTTSOptions {
   pitch?: number; // 0.5 to 2
@@ -69,7 +70,9 @@ class FastTTSEngine {
 
         const utterance = new SpeechSynthesisUtterance(text);
         
-        // Anime-heroine tuned pitch & delivery
+        // Anime-heroine tuned pitch, delivery & system volume
+        const { systemVolume, systemMuted } = useMiraStore.getState();
+        utterance.volume = systemMuted ? 0 : Math.max(0, Math.min(1, systemVolume / 100));
         utterance.pitch = options?.pitch !== undefined ? options.pitch : 1.25;
         utterance.rate = options?.rate !== undefined ? options.rate : 1.1;
 

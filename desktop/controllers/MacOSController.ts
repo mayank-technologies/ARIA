@@ -168,51 +168,31 @@ export class MacOSController extends DesktopController {
   }
 
   async setSystemVolume(volume: number | "up" | "down"): Promise<ActionResult> {
-    try {
-      let script = "";
-      if (volume === "up") {
-        script = `osascript -e "set volume output volume ((output volume of (get volume settings)) + 10)"`;
-      } else if (volume === "down") {
-        script = `osascript -e "set volume output volume ((output volume of (get volume settings)) - 10)"`;
-      } else {
-        const val = Math.min(100, Math.max(0, volume));
-        script = `osascript -e "set volume output volume ${val}"`;
-      }
-      await this.executeShellSafe(script);
-      return {
-        success: true,
-        action: "ADJUST_VOLUME",
-        message: "macOS volume adjusted.",
-        platform: "darwin"
-      };
-    } catch (e: any) {
-      return {
-        success: false,
-        action: "ADJUST_VOLUME",
-        message: "Could not adjust macOS volume.",
-        error: e.message,
-        platform: "darwin"
-      };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res =
+      volume === "up" || volume === "down"
+        ? await audioManager.adjustVolume(volume)
+        : await audioManager.setVolume(volume);
+    return {
+      success: res.success,
+      action: "ADJUST_VOLUME",
+      message: res.message,
+      data: { volume: res.volume, isMuted: res.isMuted },
+      error: res.error,
+      platform: "darwin"
+    };
   }
 
   async getSystemVolume(): Promise<{ volume: number; isMuted: boolean }> {
-    try {
-      const { stdout } = await this.executeShellSafe(`osascript -e "output volume of (get volume settings)"`);
-      const vol = parseInt(stdout.trim(), 10);
-      return { volume: isNaN(vol) ? 70 : vol, isMuted: false };
-    } catch {
-      return { volume: 70, isMuted: false };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.getAudioState();
+    return { volume: res.volume, isMuted: res.isMuted };
   }
 
   async toggleMute(): Promise<{ isMuted: boolean }> {
-    try {
-      await this.executeShellSafe(`osascript -e "set volume output muted (not (output muted of (get volume settings)))"`);
-      return { isMuted: true };
-    } catch {
-      return { isMuted: false };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.toggleMute();
+    return { isMuted: res.isMuted };
   }
 
   async getPowerStatus(): Promise<DesktopPowerStatus> {

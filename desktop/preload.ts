@@ -30,6 +30,9 @@ const bridge: AriaDesktopBridge = {
   setSystemVolume: (vol: number | "up" | "down") => ipcRenderer.invoke("desktop:setSystemVolume", vol),
   getSystemVolume: () => ipcRenderer.invoke("desktop:getSystemVolume"),
   toggleMute: () => ipcRenderer.invoke("desktop:toggleMute"),
+  setMute: (muted: boolean) => ipcRenderer.invoke("desktop:setMute", muted),
+  setWifiState: (enabled?: boolean) => ipcRenderer.invoke("desktop:setWifiState", enabled),
+  getWifiState: () => ipcRenderer.invoke("desktop:getWifiState"),
   getPowerStatus: () => ipcRenderer.invoke("desktop:getPowerStatus"),
   getSystemInfo: () => ipcRenderer.invoke("desktop:getSystemInfo"),
 

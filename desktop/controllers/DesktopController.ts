@@ -55,6 +55,45 @@ export abstract class DesktopController {
   abstract getSystemVolume(): Promise<{ volume: number; isMuted: boolean }>;
   abstract toggleMute(): Promise<{ isMuted: boolean }>;
 
+  async setMute(muted: boolean): Promise<ActionResult> {
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.setMute(muted);
+    return {
+      success: res.success,
+      action: "SET_MUTE",
+      message: res.message,
+      data: { volume: res.volume, isMuted: res.isMuted },
+      error: res.error,
+      platform: this.platform,
+    };
+  }
+
+  /**
+   * ConnectivityManager Wi-Fi radio state controller
+   */
+  async setWifiState(enabled?: boolean): Promise<ActionResult> {
+    const { connectivityManager } = await import("../../connectivityManager");
+    const res = await connectivityManager.setWifiState(enabled);
+    return {
+      success: res.success,
+      action: "SET_WIFI_STATE",
+      message: res.message,
+      data: res,
+      error: res.error,
+      platform: this.platform,
+    };
+  }
+
+  async getWifiState(): Promise<{ enabled: boolean; state: "ON" | "OFF"; ssid: string | null }> {
+    const { connectivityManager } = await import("../../connectivityManager");
+    const res = await connectivityManager.getWifiState();
+    return {
+      enabled: res.enabled,
+      state: res.state,
+      ssid: res.ssid,
+    };
+  }
+
   /**
    * Hardware power & battery state
    */

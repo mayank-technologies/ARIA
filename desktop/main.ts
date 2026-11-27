@@ -486,6 +486,18 @@ function registerIpcHandlers() {
     return await controller.toggleMute();
   });
 
+  ipcMain.handle("desktop:setMute", async (_event, muted: boolean) => {
+    return await controller.setMute(muted);
+  });
+
+  ipcMain.handle("desktop:setWifiState", async (_event, enabled?: boolean) => {
+    return await controller.setWifiState(enabled);
+  });
+
+  ipcMain.handle("desktop:getWifiState", async () => {
+    return await controller.getWifiState();
+  });
+
   ipcMain.handle("desktop:getPowerStatus", async () => {
     return await controller.getPowerStatus();
   });

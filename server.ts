@@ -10,6 +10,8 @@ import { exec, execFile, spawn } from "node:child_process";
 import os from "node:os";
 import { planUserRequest, createYouTubePlayPlan, createYouTubeSearchPlan, ActionPlan, ActionStep } from "./actionPlanner";
 import { executeNativePowerCommand, detectPowerIntent, getNativePowerStatus, setNativePowerMode, PowerAction, PowerIntentResult, PowerStatusData } from "./powerController";
+import { connectivityManager } from "./connectivityManager";
+import { audioManager } from "./audioManager";
 
 dotenv.config();
 if (process.env.ARIA_USER_DATA_DIR) {
@@ -538,45 +540,30 @@ async function handleControlSystem(
       }
 
       case "adjust_volume": {
-        const dir = args.volumeLevel || "up";
-        if (isWindows) {
-          let script = "";
-          if (dir === "up") {
-            script = "$wsh = New-Object -ComObject Wscript.Shell; for ($i=0; $i -lt 5; $i++) { $wsh.SendKeys([char]175) }";
-          } else if (dir === "down") {
-            script = "$wsh = New-Object -ComObject Wscript.Shell; for ($i=0; $i -lt 5; $i++) { $wsh.SendKeys([char]174) }";
-          } else {
-            script = "$wsh = New-Object -ComObject Wscript.Shell; $wsh.SendKeys([char]173)";
-          }
-          await runPowerShell(script);
-        } else if (isMac) {
-          const change = dir === "up" ? "10" : "10";
-          const sign = dir === "up" ? "+" : "-";
-          if (dir === "mute") {
-            exec(`osascript -e "set volume with output muted not (output muted of (get volume settings))"`);
-          } else {
-            exec(`osascript -e "set volume output volume ((output volume of (get volume settings)) ${sign} ${change})"`);
-          }
-        } else {
-          const change = dir === "up" ? "10%+" : "10%-";
-          if (dir === "mute") {
-            exec("amixer set Master toggle || pactl set-sink-mute @DEFAULT_SINK@ toggle");
-          } else {
-            exec(`amixer set Master ${change} || pactl set-sink-volume @DEFAULT_SINK@ ${change}`);
-          }
-        }
-        return { status: "success", message: `Adjusted system volume level: ${dir}` };
+        const rawDir = args.direction || args.volumeLevel;
+        const numericVol = typeof args.volume === "number"
+          ? args.volume
+          : typeof args.volumeLevel === "number"
+          ? args.volumeLevel
+          : undefined;
+        const audioRes = await audioManager.adjustSystemAudio({
+          volume: numericVol,
+          direction: rawDir === "up" || rawDir === "down" ? rawDir : undefined,
+          step: typeof args.step === "number" ? args.step : undefined,
+          muted: rawDir === "mute" ? true : typeof args.muted === "boolean" ? args.muted : undefined,
+        });
+        wss.clients.forEach(c => {
+          if (c.readyState === 1) c.send(JSON.stringify({ type: "audioStateUpdate", audioState: audioRes }));
+        });
+        return audioRes;
       }
 
       case "toggle_mute": {
-        if (isWindows) {
-          await runPowerShell("$wsh = New-Object -ComObject Wscript.Shell; $wsh.SendKeys([char]173)");
-        } else if (isMac) {
-          exec(`osascript -e "set volume with output muted not (output muted of (get volume settings))"`);
-        } else {
-          exec("amixer set Master toggle || pactl set-sink-mute @DEFAULT_SINK@ toggle");
-        }
-        return { status: "success", message: "Muted/unmuted system audio playback." };
+        const audioRes = await audioManager.toggleMute();
+        wss.clients.forEach(c => {
+          if (c.readyState === 1) c.send(JSON.stringify({ type: "audioStateUpdate", audioState: audioRes }));
+        });
+        return audioRes;
       }
 
       case "take_screenshot": {
@@ -659,16 +646,12 @@ async function handleControlSystem(
       }
 
       case "toggle_wifi": {
-        const enable = args.enable !== false;
-        if (isWindows) {
-          exec("start ms-settings:network");
-        } else if (isMac) {
-          exec("open /System/Library/PreferencePanes/Network.prefPane");
-        } else {
-          if (enable) exec("nmcli radio wifi on");
-          else exec("nmcli radio wifi off");
-        }
-        return { status: "success", message: `Directed toggle Wi-Fi: ${enable ? 'ON' : 'OFF'}` };
+        const enable = typeof args.enable === "boolean" ? args.enable : typeof args.enabled === "boolean" ? args.enabled : undefined;
+        const wifiRes = await connectivityManager.setWifiState(enable);
+        wss.clients.forEach(c => {
+          if (c.readyState === 1) c.send(JSON.stringify({ type: "wifiStateUpdate", wifiState: wifiRes }));
+        });
+        return wifiRes;
       }
 
       case "set_alarm":
@@ -770,6 +753,63 @@ app.post("/api/system/power-action", async (req, res) => {
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: "Failed to execute power action" });
+  }
+});
+
+// REST endpoints for ConnectivityManager (Wi-Fi) and AudioManager (Volume / Mute)
+app.get("/api/system/connectivity", async (_req, res) => {
+  try {
+    const wifiState = await connectivityManager.getWifiState();
+    res.json(wifiState);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to read connectivity state", message: err?.message });
+  }
+});
+
+app.post("/api/system/connectivity/wifi", async (req, res) => {
+  try {
+    const { enabled } = req.body || {};
+    const wifiState = await connectivityManager.setWifiState(
+      typeof enabled === "boolean" ? enabled : undefined
+    );
+    wss.clients.forEach(client => {
+      if (client.readyState === 1) {
+        client.send(JSON.stringify({ type: "wifiStateUpdate", wifiState }));
+      }
+    });
+    res.json(wifiState);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to update Wi-Fi state", message: err?.message });
+  }
+});
+
+app.get("/api/system/audio", async (_req, res) => {
+  try {
+    const audioState = await audioManager.getAudioState();
+    res.json(audioState);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to read system audio state", message: err?.message });
+  }
+});
+
+app.post("/api/system/audio", async (req, res) => {
+  try {
+    const { volume, direction, step, muted, toggleMute } = req.body || {};
+    const audioState = await audioManager.adjustSystemAudio({
+      volume: typeof volume === "number" ? volume : undefined,
+      direction: direction === "up" || direction === "down" ? direction : undefined,
+      step: typeof step === "number" ? step : undefined,
+      muted: typeof muted === "boolean" ? muted : undefined,
+      toggleMute: toggleMute === true
+    });
+    wss.clients.forEach(client => {
+      if (client.readyState === 1) {
+        client.send(JSON.stringify({ type: "audioStateUpdate", audioState }));
+      }
+    });
+    res.json(audioState);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to adjust system audio", message: err?.message });
   }
 });
 
@@ -1546,13 +1586,55 @@ function parseCommandIntent(rawText: string, customWakeWord?: string): CommandIn
   }
 
   // 4. SYSTEM CONTROL INTENTS
+  if (/\b(?:turn\s+on|enable|start|switch\s+on|on)\s+wi-?fi\b|\bwi-?fi\s+(?:on|enable|chalu|start)(?:\s+karo|\s+kardo)?\b/i.test(text)) {
+    return {
+      type: "SYSTEM_CONTROL",
+      description: "Enable Wi-Fi",
+      toolName: "setWifiState",
+      toolArgs: { enabled: true },
+      spokenResponse: isHindi ? "Wi-Fi on kar rahi hoon!" : "Turning Wi-Fi on.",
+      targetName: "Wi-Fi ON"
+    };
+  }
+  if (/\b(?:turn\s+off|disable|stop|switch\s+off|off)\s+wi-?fi\b|\bwi-?fi\s+(?:off|disable|band)(?:\s+karo|\s+kardo)?\b/i.test(text)) {
+    return {
+      type: "SYSTEM_CONTROL",
+      description: "Disable Wi-Fi",
+      toolName: "setWifiState",
+      toolArgs: { enabled: false },
+      spokenResponse: isHindi ? "Wi-Fi off kar rahi hoon!" : "Turning Wi-Fi off.",
+      targetName: "Wi-Fi OFF"
+    };
+  }
+  if (/\btoggle\s+wi-?fi\b/i.test(text)) {
+    return {
+      type: "SYSTEM_CONTROL",
+      description: "Toggle Wi-Fi",
+      toolName: "setWifiState",
+      toolArgs: {},
+      spokenResponse: isHindi ? "Wi-Fi toggle kar rahi hoon!" : "Toggling Wi-Fi.",
+      targetName: "Wi-Fi Toggle"
+    };
+  }
+  const setVolMatch = text.match(/\b(?:set|change|put)?\s*(?:system\s+|device\s+)?(?:volume|sound|aawaz)\s*(?:to|at)?\s*(\d{1,3})\s*(?:%|percent)?\b/i);
+  if (setVolMatch && !text.includes("youtube")) {
+    const level = Math.min(100, Math.max(0, parseInt(setVolMatch[1], 10)));
+    return {
+      type: "SYSTEM_CONTROL",
+      description: `Set system volume to ${level}%`,
+      toolName: "adjustSystemVolume",
+      toolArgs: { volume: level },
+      spokenResponse: isHindi ? `Volume ${level}% par set kar diya!` : `Setting system volume to ${level}%.`,
+      targetName: `Volume ${level}%`
+    };
+  }
   if (text.includes("volume up") || text.includes("increase volume") || text.includes("volume badao") || text.includes("aawaz badao")) {
     return {
       type: "SYSTEM_CONTROL",
       description: "Increase volume",
-      toolName: "controlSystem",
-      toolArgs: { action: "adjust_volume", direction: "up" },
-      spokenResponse: isHindi ? "Volume bada rahi hoon!" : "Increasing volume.",
+      toolName: "adjustSystemVolume",
+      toolArgs: { direction: "up" },
+      spokenResponse: isHindi ? "Volume bada rahi hoon!" : "Increasing system volume.",
       targetName: "Volume"
     };
   }
@@ -1560,19 +1642,29 @@ function parseCommandIntent(rawText: string, customWakeWord?: string): CommandIn
     return {
       type: "SYSTEM_CONTROL",
       description: "Decrease volume",
-      toolName: "controlSystem",
-      toolArgs: { action: "adjust_volume", direction: "down" },
-      spokenResponse: isHindi ? "Volume kam kar rahi hoon!" : "Decreasing volume.",
+      toolName: "adjustSystemVolume",
+      toolArgs: { direction: "down" },
+      spokenResponse: isHindi ? "Volume kam kar rahi hoon!" : "Decreasing system volume.",
       targetName: "Volume"
     };
   }
-  if (text === "mute" || text.includes("mute") || text.includes("aawaz band")) {
+  if (/\bunmute\b|aawaz\s+chalu\s+karo/i.test(text)) {
     return {
       type: "SYSTEM_CONTROL",
-      description: "Toggle mute",
-      toolName: "controlSystem",
-      toolArgs: { action: "toggle_mute" },
-      spokenResponse: isHindi ? "Audio mute kar diya!" : "Muting audio.",
+      description: "Unmute system audio",
+      toolName: "adjustSystemVolume",
+      toolArgs: { muted: false },
+      spokenResponse: isHindi ? "Audio unmute kar diya!" : "Unmuting system audio.",
+      targetName: "Audio Unmute"
+    };
+  }
+  if (text === "mute" || /\b(mute|aawaz\s+band)\b/i.test(text)) {
+    return {
+      type: "SYSTEM_CONTROL",
+      description: "Mute system audio",
+      toolName: "adjustSystemVolume",
+      toolArgs: { muted: true },
+      spokenResponse: isHindi ? "Audio mute kar diya!" : "Muting system audio.",
       targetName: "Audio Mute"
     };
   }
@@ -1615,6 +1707,26 @@ async function executeCommandIntent(intent: CommandIntent, clientWs: any, liveSe
     } else if (intent.toolName === "controlSystem") {
       responseContent = await handleControlSystem(intent.toolArgs.action, intent.toolArgs, clientWs);
       success = true;
+    } else if (intent.toolName === "setWifiState") {
+      responseContent = await connectivityManager.setWifiState(
+        typeof intent.toolArgs.enabled === "boolean" ? intent.toolArgs.enabled : undefined
+      );
+      wss.clients.forEach(c => {
+        if (c.readyState === 1) c.send(JSON.stringify({ type: "wifiStateUpdate", wifiState: responseContent }));
+      });
+      success = responseContent.success;
+    } else if (intent.toolName === "adjustSystemVolume") {
+      responseContent = await audioManager.adjustSystemAudio({
+        volume: typeof intent.toolArgs.volume === "number" ? intent.toolArgs.volume : undefined,
+        direction: intent.toolArgs.direction,
+        step: intent.toolArgs.step,
+        muted: typeof intent.toolArgs.muted === "boolean" ? intent.toolArgs.muted : undefined,
+        toggleMute: intent.toolArgs.toggleMute === true
+      });
+      wss.clients.forEach(c => {
+        if (c.readyState === 1) c.send(JSON.stringify({ type: "audioStateUpdate", audioState: responseContent }));
+      });
+      success = responseContent.success;
     } else {
       throw new Error(`Unsupported command tool: ${intent.toolName}`);
     }
@@ -1913,6 +2025,20 @@ async function executeActionPlan(plan: ActionPlan, clientWs: any, liveSession: a
           }));
           responseContent = { status: "success", action: step.toolArgs.action, message: `YouTube control ${step.toolArgs.action} executed.` };
           stepSuccess = true;
+        } else if (step.toolName === "setWifiState") {
+          responseContent = await connectivityManager.setWifiState(
+            typeof step.toolArgs.enabled === "boolean" ? step.toolArgs.enabled : undefined
+          );
+          wss.clients.forEach(c => {
+            if (c.readyState === 1) c.send(JSON.stringify({ type: "wifiStateUpdate", wifiState: responseContent }));
+          });
+          stepSuccess = responseContent.success;
+        } else if (step.toolName === "adjustSystemVolume") {
+          responseContent = await audioManager.adjustSystemAudio(step.toolArgs || {});
+          wss.clients.forEach(c => {
+            if (c.readyState === 1) c.send(JSON.stringify({ type: "audioStateUpdate", audioState: responseContent }));
+          });
+          stepSuccess = responseContent.success;
         } else {
           responseContent = { status: "success", message: `Executed ${step.description}` };
           stepSuccess = true;
@@ -2084,6 +2210,10 @@ PC POWER CONTROL MANDATE:
   - For restart: you must ask for safety confirmation first ("Are you sure you want to restart your PC?").
   - For sleep: execute directly and tell user "Putting your PC to sleep."
   - For lock: execute directly and tell user "Locking your PC now."
+
+WI-FI & DEVICE AUDIO CONTROL MANDATE:
+- When the user asks to turn Wi-Fi on, turn Wi-Fi off, enable/disable Wi-Fi, or toggle Wi-Fi, call 'setWifiState({ enabled })' immediately and confirm verbally.
+- When the user asks to adjust device system volume (e.g. set volume to 50%, turn volume up/down) or change mute status (mute, unmute, toggle mute), call 'adjustSystemVolume' immediately and confirm verbally.
 
 Here is what you currently remember about the user:
 ${memoriesContext}
@@ -2360,6 +2490,48 @@ ${memoriesContext}
                   },
                   required: ["action"]
                 }
+              },
+              {
+                name: "setWifiState",
+                description: "Toggles or sets the device's Wi-Fi connection ON or OFF via ConnectivityManager based on user voice commands.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    enabled: {
+                      type: Type.BOOLEAN,
+                      description: "True to turn Wi-Fi ON, False to turn Wi-Fi OFF. Omit to toggle the current Wi-Fi state."
+                    }
+                  }
+                }
+              },
+              {
+                name: "adjustSystemVolume",
+                description: "Adjusts the device system output volume level (0-100 or relative up/down) and/or mute status (mute, unmute, toggle) via AudioManager.",
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    volume: {
+                      type: Type.NUMBER,
+                      description: "Target system volume percentage between 0 and 100 (e.g., 25, 50, 80, 100)."
+                    },
+                    direction: {
+                      type: Type.STRING,
+                      description: "Relative volume adjustment: 'up' to increase volume or 'down' to decrease volume."
+                    },
+                    step: {
+                      type: Type.NUMBER,
+                      description: "Percentage step size for relative volume adjustments (defaults to 10)."
+                    },
+                    muted: {
+                      type: Type.BOOLEAN,
+                      description: "Set to true to mute device system audio, or false to unmute device system audio."
+                    },
+                    toggleMute: {
+                      type: Type.BOOLEAN,
+                      description: "Set to true to toggle the current mute status."
+                    }
+                  }
+                }
               }
             ]
           }
@@ -2618,6 +2790,32 @@ ${memoriesContext}
                     volume
                   }));
                   responseContent = { status: "success", action, message: `YouTube control ${action} executed.` };
+                } else if (name === "setWifiState") {
+                  const enabledArg = (args as any)?.enabled;
+                  const wifiRes = await connectivityManager.setWifiState(
+                    typeof enabledArg === "boolean" ? enabledArg : undefined
+                  );
+                  wss.clients.forEach(c => {
+                    if (c.readyState === 1) {
+                      c.send(JSON.stringify({ type: "wifiStateUpdate", wifiState: wifiRes }));
+                    }
+                  });
+                  responseContent = wifiRes;
+                } else if (name === "adjustSystemVolume") {
+                  const a = (args as any) || {};
+                  const audioRes = await audioManager.adjustSystemAudio({
+                    volume: typeof a.volume === "number" ? a.volume : undefined,
+                    direction: a.direction === "up" || a.direction === "down" ? a.direction : undefined,
+                    step: typeof a.step === "number" ? a.step : undefined,
+                    muted: typeof a.muted === "boolean" ? a.muted : undefined,
+                    toggleMute: a.toggleMute === true
+                  });
+                  wss.clients.forEach(c => {
+                    if (c.readyState === 1) {
+                      c.send(JSON.stringify({ type: "audioStateUpdate", audioState: audioRes }));
+                    }
+                  });
+                  responseContent = audioRes;
                 } else {
                   responseContent = { error: `Tool ${name} is unrecognized/unsupported.` };
                 }
@@ -2783,6 +2981,24 @@ Please naturally follow this application/tab, understand the user's workflow, an
               await handleControlSystem("launch_app", { appName: intent.toolArgs.appName }, clientWs);
             } else if (intent.toolName === "controlSystem") {
               await handleControlSystem(intent.toolArgs.action, intent.toolArgs, clientWs);
+            } else if (intent.toolName === "setWifiState") {
+              const wifiRes = await connectivityManager.setWifiState(
+                typeof intent.toolArgs.enabled === "boolean" ? intent.toolArgs.enabled : undefined
+              );
+              wss.clients.forEach(c => {
+                if (c.readyState === 1) c.send(JSON.stringify({ type: "wifiStateUpdate", wifiState: wifiRes }));
+              });
+            } else if (intent.toolName === "adjustSystemVolume") {
+              const audioRes = await audioManager.adjustSystemAudio({
+                volume: typeof intent.toolArgs.volume === "number" ? intent.toolArgs.volume : undefined,
+                direction: intent.toolArgs.direction,
+                step: intent.toolArgs.step,
+                muted: typeof intent.toolArgs.muted === "boolean" ? intent.toolArgs.muted : undefined,
+                toggleMute: intent.toolArgs.toggleMute === true
+              });
+              wss.clients.forEach(c => {
+                if (c.readyState === 1) c.send(JSON.stringify({ type: "audioStateUpdate", audioState: audioRes }));
+              });
             } else if (intent.toolName === "getPowerStatus") {
               const powerStatus = await getNativePowerStatus();
               clientWs.send(JSON.stringify({ type: "powerStatusUpdate", powerStatus }));

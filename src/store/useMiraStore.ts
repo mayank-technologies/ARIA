@@ -225,6 +225,14 @@ interface MiraState {
   powerStatus: PowerStatusData | null;
   setPowerStatus: (status: PowerStatusData | null) => void;
 
+  // Device Connectivity & System Audio State
+  wifiEnabled: boolean;
+  setWifiEnabled: (enabled: boolean) => void;
+  systemVolume: number; // 0 to 100
+  setSystemVolume: (volume: number) => void;
+  systemMuted: boolean;
+  setSystemMuted: (muted: boolean) => void;
+
   // Assistant device scheduler state
   alarms: AlarmItem[];
   timers: TimerItem[];
@@ -415,6 +423,17 @@ export const useMiraStore = create<MiraState>((set) => ({
   // Power & Battery Telemetry default state
   powerStatus: null,
   setPowerStatus: (powerStatus) => set({ powerStatus }),
+
+  // Device Connectivity & System Audio defaults
+  wifiEnabled: true,
+  setWifiEnabled: (wifiEnabled) => set({ wifiEnabled }),
+  systemVolume: 75,
+  setSystemVolume: (volume) =>
+    set({
+      systemVolume: Math.min(100, Math.max(0, Math.round(isNaN(volume) ? 75 : volume)))
+    }),
+  systemMuted: false,
+  setSystemMuted: (systemMuted) => set({ systemMuted }),
 
   // YouTube state defaults
   youtube: {
@@ -822,6 +841,9 @@ export const useMiraStore = create<MiraState>((set) => ({
     timers: [],
     reminders: [],
     calendarEvents: [],
-    currentActionPlan: null
+    currentActionPlan: null,
+    wifiEnabled: true,
+    systemVolume: 75,
+    systemMuted: false
   })
 }));

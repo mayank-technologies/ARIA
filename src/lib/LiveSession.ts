@@ -462,6 +462,23 @@ export class LiveSession {
         store.setPowerStatus(msg.powerStatus);
         break;
 
+      case "wifiStateUpdate":
+        console.log("[LiveSession] Received wifiStateUpdate:", msg.wifiState);
+        if (typeof msg.wifiState?.enabled === "boolean") {
+          store.setWifiEnabled(msg.wifiState.enabled);
+        }
+        break;
+
+      case "audioStateUpdate":
+        console.log("[LiveSession] Received audioStateUpdate:", msg.audioState);
+        if (typeof msg.audioState?.volume === "number") {
+          store.setSystemVolume(msg.audioState.volume);
+        }
+        if (typeof msg.audioState?.isMuted === "boolean") {
+          store.setSystemMuted(msg.audioState.isMuted);
+        }
+        break;
+
       case "openApp":
         if (msg.appName) {
           store.setActiveApp(msg.appName);
@@ -707,6 +724,39 @@ export class LiveSession {
             store.updateActiveTabUrl(args.url, args.title || args.url);
           }
           store.setActiveApp("browser");
+        } else if (action === "toggle_wifi") {
+          store.setWifiEnabled(typeof args.enable === "boolean" ? args.enable : !store.wifiEnabled);
+        } else if (action === "adjust_volume") {
+          if (typeof args.volume === "number") {
+            store.setSystemVolume(args.volume);
+          } else if (args.direction === "up" || args.direction === "down") {
+            const step = typeof args.step === "number" ? args.step : 10;
+            store.setSystemVolume(store.systemVolume + (args.direction === "up" ? step : -step));
+          }
+        } else if (action === "toggle_mute") {
+          store.setSystemMuted(!store.systemMuted);
+        }
+      }
+
+      else if (name === "setWifiState") {
+        const nextEnabled =
+          typeof args?.enabled === "boolean" ? args.enabled : !store.wifiEnabled;
+        store.setWifiEnabled(nextEnabled);
+      }
+
+      else if (name === "adjustSystemVolume") {
+        if (typeof args?.volume === "number" && !isNaN(args.volume)) {
+          store.setSystemVolume(args.volume);
+        } else if (args?.direction === "up" || args?.direction === "down") {
+          const step = typeof args.step === "number" ? args.step : 10;
+          store.setSystemVolume(
+            store.systemVolume + (args.direction === "up" ? step : -step)
+          );
+        }
+        if (typeof args?.muted === "boolean") {
+          store.setSystemMuted(args.muted);
+        } else if (args?.toggleMute === true) {
+          store.setSystemMuted(!store.systemMuted);
         }
       }
       

@@ -17,6 +17,9 @@ export type AllowedActionType =
   | "ADJUST_VOLUME"
   | "GET_VOLUME"
   | "TOGGLE_MUTE"
+  | "SET_MUTE"
+  | "SET_WIFI_STATE"
+  | "GET_WIFI_STATE"
   | "SET_STARTUP"
   | "GET_STARTUP_STATUS"
   | "GET_POWER_STATUS"
@@ -103,6 +106,9 @@ export interface AriaDesktopBridge {
   setSystemVolume: (volume: number | "up" | "down") => Promise<ActionResult>;
   getSystemVolume: () => Promise<{ volume: number; isMuted: boolean }>;
   toggleMute: () => Promise<{ isMuted: boolean }>;
+  setMute: (muted: boolean) => Promise<ActionResult>;
+  setWifiState: (enabled?: boolean) => Promise<ActionResult>;
+  getWifiState: () => Promise<{ enabled: boolean; state: "ON" | "OFF"; ssid: string | null }>;
   getPowerStatus: () => Promise<DesktopPowerStatus>;
   getSystemInfo: () => Promise<DesktopSystemInfo>;
   

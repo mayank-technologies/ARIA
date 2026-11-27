@@ -5,11 +5,20 @@ export class AudioPlayer {
   private nextStartTime: number = 0;
   private activeSources: AudioBufferSourceNode[] = [];
   private analyserNode: AnalyserNode | null = null;
+  private gainNode: GainNode | null = null;
+  private unsubscribeStore: (() => void) | null = null;
   private animationFrameId: number | null = null;
   private statusResetTimeout: any = null;
 
   constructor() {
     // Lazy initialized on active interaction to respect browser auto-play policies
+  }
+
+  private applySystemGain(volume: number, muted: boolean) {
+    if (this.gainNode && this.audioContext) {
+      const targetGain = muted ? 0 : Math.max(0, Math.min(1, volume / 100));
+      this.gainNode.gain.setTargetAtTime(targetGain, this.audioContext.currentTime, 0.015);
+    }
   }
 
   /**
@@ -23,7 +32,22 @@ export class AudioPlayer {
       
       this.analyserNode = this.audioContext.createAnalyser();
       this.analyserNode.fftSize = 256;
-      this.analyserNode.connect(this.audioContext.destination);
+
+      this.gainNode = this.audioContext.createGain();
+      const { systemVolume, systemMuted } = useMiraStore.getState();
+      this.gainNode.gain.value = systemMuted ? 0 : Math.max(0, Math.min(1, systemVolume / 100));
+
+      this.analyserNode.connect(this.gainNode);
+      this.gainNode.connect(this.audioContext.destination);
+
+      this.unsubscribeStore = useMiraStore.subscribe((state, prevState) => {
+        if (
+          state.systemVolume !== prevState.systemVolume ||
+          state.systemMuted !== prevState.systemMuted
+        ) {
+          this.applySystemGain(state.systemVolume, state.systemMuted);
+        }
+      });
       
       this.startAnalyserAnimation();
       console.log("[AudioPlayer] Intialized Web Audio context and speaker nodes at 24kHz");
@@ -173,9 +197,15 @@ export class AudioPlayer {
    */
   cleanup() {
     this.interrupt();
+    if (this.unsubscribeStore) {
+      this.unsubscribeStore();
+      this.unsubscribeStore = null;
+    }
     if (this.animationFrameId) {
       cancelAnimationFrame(this.animationFrameId);
     }
+    this.gainNode = null;
+    this.analyserNode = null;
     if (this.audioContext && this.audioContext.state !== "closed") {
       this.audioContext.close();
       this.audioContext = null;

@@ -180,46 +180,31 @@ export class WindowsController extends DesktopController {
   }
 
   async setSystemVolume(volume: number | "up" | "down"): Promise<ActionResult> {
-    try {
-      let psCommand = "";
-      if (volume === "up") {
-        psCommand = `(New-Object -ComObject WScript.Shell).SendKeys([char]175)`;
-      } else if (volume === "down") {
-        psCommand = `(New-Object -ComObject WScript.Shell).SendKeys([char]174)`;
-      } else {
-        // Set approximate step
-        const normalized = Math.min(100, Math.max(0, volume));
-        psCommand = `powershell -Command "[Audio.Volume]::SetMasterVolume(${normalized / 100})"`;
-      }
-      await this.executeShellSafe(`powershell -NoProfile -Command "${psCommand}"`);
-      return {
-        success: true,
-        action: "ADJUST_VOLUME",
-        message: `Windows volume adjusted.`,
-        platform: "win32"
-      };
-    } catch (e: any) {
-      return {
-        success: false,
-        action: "ADJUST_VOLUME",
-        message: "Could not adjust Windows volume.",
-        error: e.message,
-        platform: "win32"
-      };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res =
+      volume === "up" || volume === "down"
+        ? await audioManager.adjustVolume(volume)
+        : await audioManager.setVolume(volume);
+    return {
+      success: res.success,
+      action: "ADJUST_VOLUME",
+      message: res.message,
+      data: { volume: res.volume, isMuted: res.isMuted },
+      error: res.error,
+      platform: "win32"
+    };
   }
 
   async getSystemVolume(): Promise<{ volume: number; isMuted: boolean }> {
-    return { volume: 75, isMuted: false };
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.getAudioState();
+    return { volume: res.volume, isMuted: res.isMuted };
   }
 
   async toggleMute(): Promise<{ isMuted: boolean }> {
-    try {
-      await this.executeShellSafe(`powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).SendKeys([char]173)"`);
-      return { isMuted: true };
-    } catch {
-      return { isMuted: false };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.toggleMute();
+    return { isMuted: res.isMuted };
   }
 
   async getPowerStatus(): Promise<DesktopPowerStatus> {

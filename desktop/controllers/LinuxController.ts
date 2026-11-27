@@ -170,45 +170,31 @@ export class LinuxController extends DesktopController {
   }
 
   async setSystemVolume(volume: number | "up" | "down"): Promise<ActionResult> {
-    try {
-      let cmd = "";
-      if (volume === "up") {
-        cmd = "pactl set-sink-volume @DEFAULT_SINK@ +5% || amixer -D pulse sset Master 5%+";
-      } else if (volume === "down") {
-        cmd = "pactl set-sink-volume @DEFAULT_SINK@ -5% || amixer -D pulse sset Master 5%-";
-      } else {
-        const val = Math.min(100, Math.max(0, volume));
-        cmd = `pactl set-sink-volume @DEFAULT_SINK@ ${val}% || amixer -D pulse sset Master ${val}%`;
-      }
-      await this.executeShellSafe(cmd);
-      return {
-        success: true,
-        action: "ADJUST_VOLUME",
-        message: "Linux audio volume adjusted.",
-        platform: "linux"
-      };
-    } catch (e: any) {
-      return {
-        success: false,
-        action: "ADJUST_VOLUME",
-        message: "Could not adjust Linux audio volume.",
-        error: e.message,
-        platform: "linux"
-      };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res =
+      volume === "up" || volume === "down"
+        ? await audioManager.adjustVolume(volume)
+        : await audioManager.setVolume(volume);
+    return {
+      success: res.success,
+      action: "ADJUST_VOLUME",
+      message: res.message,
+      data: { volume: res.volume, isMuted: res.isMuted },
+      error: res.error,
+      platform: "linux"
+    };
   }
 
   async getSystemVolume(): Promise<{ volume: number; isMuted: boolean }> {
-    return { volume: 70, isMuted: false };
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.getAudioState();
+    return { volume: res.volume, isMuted: res.isMuted };
   }
 
   async toggleMute(): Promise<{ isMuted: boolean }> {
-    try {
-      await this.executeShellSafe("pactl set-sink-mute @DEFAULT_SINK@ toggle || amixer -D pulse sset Master toggle");
-      return { isMuted: true };
-    } catch {
-      return { isMuted: false };
-    }
+    const { audioManager } = await import("../../audioManager");
+    const res = await audioManager.toggleMute();
+    return { isMuted: res.isMuted };
   }
 
   async getPowerStatus(): Promise<DesktopPowerStatus> {

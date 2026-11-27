@@ -10,6 +10,7 @@ export type FastIntentType =
   | "RESTART_PC"
   | "SHUTDOWN_PC"
   | "SYSTEM_VOLUME"
+  | "SET_WIFI_STATE"
   | "SYSTEM_SCREENSHOT"
   | "PLAY_MUSIC"
   | "GET_POWER_STATUS"
@@ -403,15 +404,78 @@ export function classifyFastIntent(rawText: string, customWakeWord?: string): Fa
     }
   }
 
-  // Volume
-  if (/\b(volume\s+up|increase\s+volume|turn\s+up\s+volume|volume\s+badao|aawaz\s+badao)\b/i.test(cleaned)) {
+  // Wi-Fi (ConnectivityManager)
+  if (/\b(?:turn\s+on|enable|start|switch\s+on|on)\s+wi-?fi\b|\bwi-?fi\s+(?:on|enable|chalu|start)(?:\s+karo|\s+kardo)?\b/i.test(cleaned)) {
+    return {
+      intent: "SET_WIFI_STATE",
+      isDeterministic: true,
+      action: "set_wifi_state",
+      toolName: "setWifiState",
+      toolArgs: { enabled: true },
+      spokenResponse: isHindi ? "Wi-Fi on kar rahi hoon!" : "Turning Wi-Fi on.",
+      targetName: "Wi-Fi ON",
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  if (/\b(?:turn\s+off|disable|stop|switch\s+off|off)\s+wi-?fi\b|\bwi-?fi\s+(?:off|disable|band)(?:\s+karo|\s+kardo)?\b/i.test(cleaned)) {
+    return {
+      intent: "SET_WIFI_STATE",
+      isDeterministic: true,
+      action: "set_wifi_state",
+      toolName: "setWifiState",
+      toolArgs: { enabled: false },
+      spokenResponse: isHindi ? "Wi-Fi off kar rahi hoon!" : "Turning Wi-Fi off.",
+      targetName: "Wi-Fi OFF",
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  if (/\btoggle\s+wi-?fi\b/i.test(cleaned)) {
+    return {
+      intent: "SET_WIFI_STATE",
+      isDeterministic: true,
+      action: "set_wifi_state",
+      toolName: "setWifiState",
+      toolArgs: {},
+      spokenResponse: isHindi ? "Wi-Fi toggle kar rahi hoon!" : "Toggling Wi-Fi.",
+      targetName: "Wi-Fi Toggle",
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  // Volume & Mute (AudioManager)
+  const setVolMatch = cleaned.match(/\b(?:set|change|put)?\s*(?:system\s+|device\s+)?(?:volume|sound|aawaz)\s*(?:to|at)?\s*(\d{1,3})\s*(?:%|percent)?\b/i);
+  if (setVolMatch && !cleaned.includes("youtube")) {
+    const level = Math.min(100, Math.max(0, parseInt(setVolMatch[1], 10)));
     return {
       intent: "SYSTEM_VOLUME",
       isDeterministic: true,
-      action: "adjust_volume",
-      toolName: "controlSystem",
-      toolArgs: { action: "adjust_volume", direction: "up" },
-      spokenResponse: isHindi ? "Volume bada rahi hoon!" : "Increasing volume.",
+      action: "adjust_system_volume",
+      toolName: "adjustSystemVolume",
+      toolArgs: { volume: level },
+      spokenResponse: isHindi ? `Volume ${level}% par set kar diya!` : `Setting system volume to ${level}%.`,
+      targetName: `Volume ${level}%`,
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  if (/\b(volume\s+up|increase\s+volume|turn\s+up\s+(?:the\s+)?volume|volume\s+badao|aawaz\s+badao)\b/i.test(cleaned)) {
+    return {
+      intent: "SYSTEM_VOLUME",
+      isDeterministic: true,
+      action: "adjust_system_volume",
+      toolName: "adjustSystemVolume",
+      toolArgs: { direction: "up" },
+      spokenResponse: isHindi ? "Volume bada rahi hoon!" : "Increasing system volume.",
       targetName: "Volume Up",
       rawQuery: rawText,
       cleanedQuery: cleaned,
@@ -419,14 +483,14 @@ export function classifyFastIntent(rawText: string, customWakeWord?: string): Fa
     };
   }
 
-  if (/\b(volume\s+down|decrease\s+volume|turn\s+down\s+volume|volume\s+kam\s+karo|aawaz\s+kam\s+karo)\b/i.test(cleaned)) {
+  if (/\b(volume\s+down|decrease\s+volume|turn\s+down\s+(?:the\s+)?volume|lower\s+(?:the\s+)?volume|volume\s+kam\s+karo|aawaz\s+kam\s+karo)\b/i.test(cleaned)) {
     return {
       intent: "SYSTEM_VOLUME",
       isDeterministic: true,
-      action: "adjust_volume",
-      toolName: "controlSystem",
-      toolArgs: { action: "adjust_volume", direction: "down" },
-      spokenResponse: isHindi ? "Volume kam kar rahi hoon!" : "Decreasing volume.",
+      action: "adjust_system_volume",
+      toolName: "adjustSystemVolume",
+      toolArgs: { direction: "down" },
+      spokenResponse: isHindi ? "Volume kam kar rahi hoon!" : "Decreasing system volume.",
       targetName: "Volume Down",
       rawQuery: rawText,
       cleanedQuery: cleaned,
@@ -434,14 +498,44 @@ export function classifyFastIntent(rawText: string, customWakeWord?: string): Fa
     };
   }
 
-  if (/\b(mute|mute\s+audio|mute\s+sound|aawaz\s+band\s+karo)\b/i.test(cleaned)) {
+  if (/\b(unmute|unmute\s+(?:audio|sound|volume|system)|aawaz\s+chalu\s+karo)\b/i.test(cleaned)) {
     return {
       intent: "SYSTEM_VOLUME",
       isDeterministic: true,
-      action: "toggle_mute",
-      toolName: "controlSystem",
-      toolArgs: { action: "toggle_mute" },
-      spokenResponse: isHindi ? "Audio mute kar diya!" : "Muting audio.",
+      action: "adjust_system_volume",
+      toolName: "adjustSystemVolume",
+      toolArgs: { muted: false },
+      spokenResponse: isHindi ? "Audio unmute kar diya!" : "Unmuting system audio.",
+      targetName: "Unmute",
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  if (/\b(toggle\s+mute)\b/i.test(cleaned)) {
+    return {
+      intent: "SYSTEM_VOLUME",
+      isDeterministic: true,
+      action: "adjust_system_volume",
+      toolName: "adjustSystemVolume",
+      toolArgs: { toggleMute: true },
+      spokenResponse: isHindi ? "Mute status toggle kar diya!" : "Toggling system mute.",
+      targetName: "Toggle Mute",
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  if (/\b(mute|mute\s+(?:audio|sound|volume|system)|aawaz\s+band\s+karo)\b/i.test(cleaned)) {
+    return {
+      intent: "SYSTEM_VOLUME",
+      isDeterministic: true,
+      action: "adjust_system_volume",
+      toolName: "adjustSystemVolume",
+      toolArgs: { muted: true },
+      spokenResponse: isHindi ? "Audio mute kar diya!" : "Muting system audio.",
       targetName: "Mute",
       rawQuery: rawText,
       cleanedQuery: cleaned,
