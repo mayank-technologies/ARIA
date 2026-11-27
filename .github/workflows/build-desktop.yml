@@ -1,0 +1,308 @@
+name: Build ARIA Desktop v2.0.0 (Windows & macOS)
+
+on:
+  push:
+    branches: [main, master]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release Tag (e.g. v2.0.0)'
+        required: false
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-build:
+    name: Build & Verify Windows (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci || npm install
+
+      - name: Typecheck Application
+        run: npm run lint
+
+      - name: Build Production Bundle & Windows Installer
+        shell: pwsh
+        run: |
+          npm run build:windows
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Windows Installer & Packaged Runtime
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $version = $pkg.version
+          $installer = "dist-desktop/ARIA-Setup-$version.exe"
+          $unpackedExe = "dist-desktop/win-unpacked/ARIA.exe"
+          $asarFile = "dist-desktop/win-unpacked/resources/app.asar"
+
+          if (-not (Test-Path $installer)) {
+            throw "Missing Windows installer: $installer"
+          }
+          $size = (Get-Item $installer).Length
+          if ($size -lt 10485760) {
+            throw "Windows installer is unexpectedly small ($size bytes)"
+          }
+          if (-not (Test-Path $unpackedExe)) {
+            throw "Missing unpacked executable: $unpackedExe"
+          }
+          if (-not (Test-Path $asarFile)) {
+            throw "Missing packaged resources/app.asar: $asarFile"
+          }
+
+          Write-Host "Verified $installer ($size bytes) and unpacked app bundle."
+
+          # Verify embedded production server & frontend rendering output
+          $env:NODE_ENV = "production"
+          $env:ARIA_PACKAGED = "1"
+          $env:PORT = "3456"
+          $serverProc = Start-Process -FilePath "node" -ArgumentList "-e", "require('./dist/server.cjs').startApp().then(r => { console.log('READY:' + r.port); setInterval(() => {}, 1000); })" -PassThru -NoNewWindow
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:3456/api/health" -TimeoutSec 2
+                if ($health.status -eq "ok" -and $health.version -eq $version) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) {
+              throw "Packaged production server failed health check"
+            }
+            $html = (Invoke-WebRequest -Uri "http://127.0.0.1:3456/" -UseBasicParsing -TimeoutSec 5).Content
+            if ($html -notmatch '<div id="root">' -or $html -notmatch 'assets/') {
+              throw "Production HTML missing root mount or asset references"
+            }
+            Write-Host "Verified packaged server /api/health (v$version) and frontend entry HTML."
+          } finally {
+            if ($serverProc -and -not $serverProc.HasExited) {
+              Stop-Process -Id $serverProc.Id -Force
+            }
+          }
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARIA-windows-build
+          path: dist-desktop/ARIA-Setup-*.exe
+          if-no-files-found: error
+
+  macos-build:
+    name: Build & Verify macOS (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci || npm install
+
+      - name: Typecheck Application
+        run: npm run lint
+
+      - name: Build Production Bundle & macOS DMG
+        run: npm run build:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify macOS DMG & Application Bundle
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          DMG_PATH="dist-desktop/ARIA-${VERSION}.dmg"
+
+          if [ ! -f "$DMG_PATH" ]; then
+            echo "Missing macOS DMG: $DMG_PATH"
+            exit 1
+          fi
+          DMG_SIZE=$(stat -f%z "$DMG_PATH")
+          if [ "$DMG_SIZE" -lt 10485760 ]; then
+            echo "macOS DMG unexpectedly small: $DMG_SIZE bytes"
+            exit 1
+          fi
+
+          MOUNT_DIR="/Volumes/ARIA_VERIFY_${GITHUB_RUN_ID}"
+          hdiutil attach "$DMG_PATH" -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          trap 'hdiutil detach "$MOUNT_DIR" -force || true' EXIT
+
+          APP_DIR="$MOUNT_DIR/ARIA.app"
+          PLIST="$APP_DIR/Contents/Info.plist"
+          ASAR="$APP_DIR/Contents/Resources/app.asar"
+
+          test -d "$APP_DIR"
+          test -f "$PLIST"
+          test -f "$ASAR"
+
+          BUNDLE_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          MIC_DESC=$(/usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$PLIST")
+          if [ "$BUNDLE_VER" != "$VERSION" ]; then
+            echo "Info.plist version mismatch: $BUNDLE_VER != $VERSION"
+            exit 1
+          fi
+          if [ -z "$MIC_DESC" ]; then
+            echo "Missing NSMicrophoneUsageDescription in Info.plist"
+            exit 1
+          fi
+
+          echo "Verified $DMG_PATH ($DMG_SIZE bytes), ARIA.app v$BUNDLE_VER, Info.plist permissions, and app.asar."
+
+          # Verify embedded production server & frontend entry HTML
+          NODE_ENV=production ARIA_PACKAGED=1 PORT=3457 node -e "
+            const s = require('./dist/server.cjs');
+            s.startApp().then(async ({ port }) => {
+              const h = await fetch('http://127.0.0.1:' + port + '/api/health').then(r => r.json());
+              const html = await fetch('http://127.0.0.1:' + port + '/').then(r => r.text());
+              if (h.status !== 'ok' || h.version !== '${VERSION}') process.exit(1);
+              if (!html.includes('<div id=\"root\">') || !html.includes('assets/')) process.exit(1);
+              console.log('Verified packaged macOS server health v' + h.version);
+              process.exit(0);
+            }).catch(err => { console.error(err); process.exit(1); });
+          "
+
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARIA-macos-build
+          path: dist-desktop/ARIA-*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release & Publish Installers
+    needs: [windows-build, macos-build]
+    if: ${{ always() && needs.windows-build.result == 'success' && needs.macos-build.result == 'success' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download Windows Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ARIA-windows-build
+          path: release-artifacts/windows
+
+      - name: Download macOS Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ARIA-macos-build
+          path: release-artifacts/macos
+
+      - name: Verify Both Installers & Prepare Release Metadata
+        id: verify_assets
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          else
+            TAG_NAME="v${PKG_VERSION}"
+          fi
+
+          mkdir -p final-release-assets
+          cp "release-artifacts/windows/ARIA-Setup-${PKG_VERSION}.exe" "final-release-assets/"
+          cp "release-artifacts/macos/ARIA-${PKG_VERSION}.dmg" "final-release-assets/"
+
+          WIN_FILE="final-release-assets/ARIA-Setup-${PKG_VERSION}.exe"
+          MAC_FILE="final-release-assets/ARIA-${PKG_VERSION}.dmg"
+
+          test -s "$WIN_FILE"
+          test -s "$MAC_FILE"
+
+          echo "PKG_VERSION=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "WIN_ASSET=ARIA-Setup-${PKG_VERSION}.exe" >> "$GITHUB_OUTPUT"
+          echo "MAC_ASSET=ARIA-${PKG_VERSION}.dmg" >> "$GITHUB_OUTPUT"
+
+          ls -lh final-release-assets
+
+      - name: Delete Old ARIA Desktop Release After Replacement Verification
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TARGET_TAG="${{ steps.verify_assets.outputs.TAG_NAME }}"
+          OLD_TAGS=$(gh release list --limit 30 --json tagName,name --jq ".[] | select(.tagName != \"${TARGET_TAG}\") | .tagName" || true)
+          for OLD_TAG in $OLD_TAGS; do
+            echo "Deleting superseded ARIA desktop release and tag: ${OLD_TAG}"
+            gh release delete "$OLD_TAG" --cleanup-tag --yes || true
+          done
+
+      - name: Publish ARIA Desktop v2.0.0 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.verify_assets.outputs.TAG_NAME }}
+          name: ARIA Desktop v${{ steps.verify_assets.outputs.PKG_VERSION }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          body: |
+            ## ARIA Desktop v${{ steps.verify_assets.outputs.PKG_VERSION }}
+
+            ARIA Desktop v${{ steps.verify_assets.outputs.PKG_VERSION }} resolves the packaged production black-screen issue and delivers updated native desktop installers for **Windows** and **macOS**.
+
+            ### What's New in v${{ steps.verify_assets.outputs.PKG_VERSION }}
+            - **Packaged Production Renderer Fix**: Embedded Express server now runs deterministically in production mode inside the desktop app with proper static asset serving, writable OS userData storage, and ephemeral port fallback.
+            - **Desktop System Permissions & Media Capture**: Configured microphone, geolocation, clipboard, and desktop screen-capture handlers for real-time voice and screen sharing.
+            - **Offline & Startup Resilience**: Non-blocking initialization fallback ensures the ARIA orb and workspace render immediately even when offline or without cloud state.
+            - **Cross-Platform Installers**: Native Windows NSIS installer (`ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe`) and macOS DMG (`ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg`) with matching icons and metadata.
+
+            ### Downloads
+            - **Windows (x64)**: `ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe` — Run the installer to install ARIA with Desktop & Start Menu shortcuts.
+            - **macOS (Apple Silicon / Intel)**: `ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg` — Open the DMG and drag **ARIA** into **Applications**.
+              - *Note*: If the DMG is built unsigned, macOS Gatekeeper may show an unidentified developer prompt on first launch; right-click **ARIA.app** in Applications and choose **Open** (or allow it in **System Settings -> Privacy & Security**).
+          files: |
+            final-release-assets/ARIA-Setup-${{ steps.verify_assets.outputs.PKG_VERSION }}.exe
+            final-release-assets/ARIA-${{ steps.verify_assets.outputs.PKG_VERSION }}.dmg
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Published Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${{ steps.verify_assets.outputs.TAG_NAME }}"
+          WIN_ASSET="${{ steps.verify_assets.outputs.WIN_ASSET }}"
+          MAC_ASSET="${{ steps.verify_assets.outputs.MAC_ASSET }}"
+
+          gh release view "$TAG_NAME" --json tagName,name,url,assets
+          ASSETS_JSON=$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name')
+
+          echo "$ASSETS_JSON" | grep -qx "$WIN_ASSET"
+          echo "$ASSETS_JSON" | grep -qx "$MAC_ASSET"
+          echo "Verified both release assets exist on GitHub Release $TAG_NAME."

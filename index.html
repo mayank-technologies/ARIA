@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ARIA AI Assistant</title>
+    <meta name="description" content="A real-time voice-to-voice AI assistant featuring interactive conversation and live tool execution." />
+    <meta property="og:title" content="ARIA AI Assistant" />
+    <meta property="og:description" content="A real-time voice-to-voice AI assistant featuring interactive conversation and live tool execution." />
+    <script>
+      // Compatibility shim for browser extensions / request interceptors attempting to patch window.fetch
+      (function() {
+        try {
+          var originalFetch = typeof window !== 'undefined' && window.fetch ? window.fetch.bind(window) : null;
+          var activeFetch = originalFetch;
+          if (typeof window !== 'undefined') {
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: true,
+              get: function() {
+                return activeFetch;
+              },
+              set: function(newFetch) {
+                activeFetch = newFetch;
+              }
+            });
+          }
+        } catch (e) {
+          // Gracefully continue if browser environment prevents overriding descriptor
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
