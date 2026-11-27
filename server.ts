@@ -21,12 +21,20 @@ if (process.env.ARIA_USER_DATA_DIR) {
   }
 }
 
+function getServerBaseDir(): string {
+  if (typeof __dirname !== "undefined") {
+    return __dirname;
+  }
+  return process.cwd();
+}
+
 function resolvePackageVersion(): string {
   if (process.env.ARIA_VERSION) return process.env.ARIA_VERSION;
+  const baseDir = getServerBaseDir();
   const pkgCandidates = [
     path.join(process.cwd(), "package.json"),
-    path.join(__dirname, "..", "package.json"),
-    path.join(__dirname, "package.json")
+    path.join(baseDir, "..", "package.json"),
+    path.join(baseDir, "package.json")
   ];
   for (const p of pkgCandidates) {
     try {
@@ -3144,13 +3152,14 @@ export function startApp(): Promise<{ port: number }> {
         }
       } else {
         // Locate the compiled dist directory with fallback searches (prefer unpacked OS files when packaged)
+        const baseDir = getServerBaseDir();
         const candidates = [
           process.env.ARIA_DIST_DIR || "",
           process.resourcesPath ? path.join(process.resourcesPath, "app.asar.unpacked", "dist") : "",
-          path.join(__dirname),
+          baseDir,
           path.join(process.cwd(), "dist"),
-          path.join(__dirname, "..", "dist"),
-          path.join(__dirname, "dist"),
+          path.join(baseDir, "..", "dist"),
+          path.join(baseDir, "dist"),
           path.join(process.cwd())
         ].filter(Boolean);
 
