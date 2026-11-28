@@ -5,7 +5,6 @@ import {
   TerminalSquare,
   FileSpreadsheet,
   Sparkles,
-  Box,
   StopCircle,
   Play,
   Download,
@@ -18,10 +17,10 @@ import {
   Send,
   Sun,
 } from "lucide-react";
-import { useMiraStore, VisualProjectId } from "../store/useMiraStore";
+import { useMiraStore } from "../store/useMiraStore";
 import { loadUserProfile } from "../lib/profileService";
 
-type CenterTab = "overview" | "pilot" | "research" | "skills" | "visuals";
+type CenterTab = "overview" | "pilot" | "research" | "skills";
 
 export default function CommandCenter() {
   const {
@@ -37,7 +36,6 @@ export default function CommandCenter() {
     skills,
     setSkills,
     toolCalls,
-    setActiveVisualProject,
     userLocation,
   } = useMiraStore();
 
@@ -311,14 +309,6 @@ export default function CommandCenter() {
     }
   };
 
-  const visualProjects: { id: VisualProjectId; title: string; desc: string }[] = [
-    { id: "orbital", title: "Project Orbital", desc: "3D WebGL telemetry rings & satellite inspection" },
-    { id: "sentinel_globe", title: "Sentinel Globe", desc: "3D geospatial relay globe & haversine routing" },
-    { id: "schematic", title: "Project Schematic", desc: "Interactive pan/zoom SVG system architecture" },
-    { id: "edith", title: "Project E.D.I.T.H.", desc: "HUD acoustic & runtime diagnostic reticle" },
-    { id: "digital_twin", title: "Digital Twin", desc: "Live hardware & cognitive state topology" },
-  ];
-
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
       <div className="w-full max-w-5xl h-[86vh] bg-[#090a14]/95 border border-white/15 rounded-3xl shadow-[0_25px_70px_rgba(0,0,0,0.75)] text-white flex flex-col overflow-hidden">
@@ -333,7 +323,7 @@ export default function CommandCenter() {
                 ARIA Command Center
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Workflows, Desktop Pilot, PC Agent, Research Exports, Skills & Visual Modules
+                Workflows, Desktop Pilot, PC Agent, Research Exports & Skills
               </p>
             </div>
           </div>
@@ -363,7 +353,6 @@ export default function CommandCenter() {
             { id: "pilot", label: "Pilot & PC Agent", icon: TerminalSquare },
             { id: "research", label: "Research & Exports", icon: FileSpreadsheet },
             { id: "skills", label: "Skills & Personas", icon: Sparkles },
-            { id: "visuals", label: "Visual Projects", icon: Box },
           ].map((item) => {
             const Icon = item.icon;
             return (
@@ -964,27 +953,6 @@ export default function CommandCenter() {
                   </button>
                 </form>
               </div>
-            </div>
-          )}
-
-          {tab === "visuals" && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {visualProjects.map((proj) => (
-                <button
-                  key={proj.id}
-                  onClick={() => {
-                    setShowCommandCenter(false);
-                    setActiveVisualProject(proj.id);
-                  }}
-                  className="p-4 rounded-2xl bg-white/[0.03] hover:bg-indigo-500/15 border border-white/10 hover:border-indigo-400/40 text-left transition-all cursor-pointer space-y-1.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-indigo-200">{proj.title}</span>
-                    <Box className="w-4 h-4 text-indigo-400" />
-                  </div>
-                  <p className="text-xs text-zinc-400 leading-relaxed">{proj.desc}</p>
-                </button>
-              ))}
             </div>
           )}
         </div>

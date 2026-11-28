@@ -156,8 +156,6 @@ export interface VisionAnalysisItem {
   analyzedAt: string;
 }
 
-export type VisualProjectId = "none" | "orbital" | "sentinel_globe" | "schematic" | "edith" | "digital_twin";
-
 export type YouTubeExecutionStatus = 
   | "idle" 
   | "opening_youtube" 
@@ -312,8 +310,6 @@ interface MiraState {
   setShowFloatingOrb: (show: boolean) => void;
   showCommandCenter: boolean;
   setShowCommandCenter: (show: boolean) => void;
-  activeVisualProject: VisualProjectId;
-  setActiveVisualProject: (proj: VisualProjectId) => void;
   autoMemoryEnabled: boolean;
   setAutoMemoryEnabled: (enabled: boolean) => void;
   workflows: WorkflowTaskItem[];
@@ -486,8 +482,6 @@ export const useMiraStore = create<MiraState>((set) => ({
   setShowFloatingOrb: (showFloatingOrb) => set({ showFloatingOrb }),
   showCommandCenter: false,
   setShowCommandCenter: (showCommandCenter) => set({ showCommandCenter }),
-  activeVisualProject: "none",
-  setActiveVisualProject: (activeVisualProject) => set({ activeVisualProject }),
   autoMemoryEnabled: true,
   setAutoMemoryEnabled: (autoMemoryEnabled) => set({ autoMemoryEnabled }),
   workflows: [],

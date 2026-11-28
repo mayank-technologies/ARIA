@@ -57,13 +57,6 @@ import Onboarding from "./components/Onboarding";
 import ProfileSettings from "./components/ProfileSettings";
 import { loadUserProfile, UserProfile } from "./lib/profileService";
 
-// Lazy-loaded optional visual modules
-const ProjectOrbital = React.lazy(() => import("./components/visuals/ProjectOrbital"));
-const SentinelGlobe = React.lazy(() => import("./components/visuals/SentinelGlobe"));
-const ProjectSchematic = React.lazy(() => import("./components/visuals/ProjectSchematic"));
-const ProjectEDITH = React.lazy(() => import("./components/visuals/ProjectEDITH"));
-const DigitalTwin = React.lazy(() => import("./components/visuals/DigitalTwin"));
-
 function parseScreenDetails(label: string, activeApp: string, browserTabs: any[], activeTabId: string) {
   let appName = "Screen Share";
   let title = label || "";
@@ -157,8 +150,6 @@ export default function App() {
     setShowFloatingOrb,
     showCommandCenter,
     setShowCommandCenter,
-    activeVisualProject,
-    setActiveVisualProject,
     dueReminderAlert,
     setDueReminderAlert,
     micCalibrating,
@@ -1311,33 +1302,6 @@ export default function App() {
       {/* Optional Floating Orb & Command Center */}
       <FloatingOrb />
       <CommandCenter />
-
-      {/* Lazy-Loaded Optional Visual Projects */}
-      {activeVisualProject !== "none" && (
-        <React.Suspense
-          fallback={
-            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center text-xs font-mono text-indigo-200">
-              Loading visual module...
-            </div>
-          }
-        >
-          {activeVisualProject === "orbital" && (
-            <ProjectOrbital onClose={() => setActiveVisualProject("none")} />
-          )}
-          {activeVisualProject === "sentinel_globe" && (
-            <SentinelGlobe onClose={() => setActiveVisualProject("none")} />
-          )}
-          {activeVisualProject === "schematic" && (
-            <ProjectSchematic onClose={() => setActiveVisualProject("none")} />
-          )}
-          {activeVisualProject === "edith" && (
-            <ProjectEDITH onClose={() => setActiveVisualProject("none")} />
-          )}
-          {activeVisualProject === "digital_twin" && (
-            <DigitalTwin onClose={() => setActiveVisualProject("none")} />
-          )}
-        </React.Suspense>
-      )}
     </div>
   );
 }
