@@ -8,6 +8,12 @@ if (typeof window !== 'undefined') {
   const isBenignExtensionOrShimError = (msg?: string, source?: string): boolean => {
     if (source && source.includes('chrome-extension:')) return true;
     if (!msg) return false;
+    if (
+      msg.includes('WebSocket closed without opened') &&
+      (!source || source.includes('@vite/client'))
+    ) {
+      return true;
+    }
     return (
       msg.includes('chrome-extension:') ||
       msg.includes('Cannot set property fetch') ||
