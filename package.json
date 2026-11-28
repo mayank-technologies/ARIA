@@ -11,8 +11,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist dist-desktop server.js",
     "lint": "tsc --noEmit",
-    "build:windows": "npm run build && electron-builder --win --x64",
-    "build:mac": "npm run build && electron-builder --mac",
+    "build:windows": "npm run build && electron-builder --win --x64 --publish never",
+    "build:mac": "npm run build && electron-builder --mac --publish never",
     "electron:dev": "npm run build && electron .",
     "electron:build": "npm run build && electron-builder"
   },
@@ -53,6 +53,11 @@
   "build": {
     "appId": "com.aria.assistant",
     "productName": "ARIA",
+    "npmRebuild": false,
+    "toolsets": {
+      "winCodeSign": "1.1.0",
+      "nsis": "1.2.1"
+    },
     "directories": {
       "output": "dist-desktop"
     },
@@ -66,6 +71,9 @@
         }
       ],
       "icon": "assets/icon.ico",
+      "signExecutable": false,
+      "verifyUpdateCodeSignature": false,
+      "requestedExecutionLevel": "asInvoker",
       "artifactName": "ARIA-Setup-${version}.${ext}"
     },
     "nsis": {

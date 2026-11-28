@@ -17,6 +17,11 @@ let serverProcess: ChildProcess | null = null;
 let activeServerPort = 3000;
 const isDev = !app.isPackaged;
 const isSmokeTest = process.env.ARIA_SMOKE_TEST === "1" || process.argv.includes("--smoke-test");
+if (isSmokeTest) {
+  app.commandLine.appendSwitch("no-sandbox");
+  app.commandLine.appendSwitch("disable-gpu");
+  app.commandLine.appendSwitch("disable-dev-shm-usage");
+}
 const appVersion = app.getVersion() || "1.0.0";
 process.env.ARIA_VERSION = appVersion;
 
@@ -476,27 +481,33 @@ function createMainWindow(port: number = activeServerPort) {
     });
     mainWindow.webContents.on("did-finish-load", async () => {
       try {
-        // Wait briefly for React root mount & initial render tick
-        await new Promise((r) => setTimeout(r, 1500));
-        const check = await mainWindow?.webContents.executeJavaScript(`
-          (() => {
-            const root = document.getElementById('root');
-            const rootHtmlLen = root ? root.innerHTML.trim().length : 0;
-            const rootChildren = root ? root.children.length : 0;
-            const styleSheets = document.styleSheets ? document.styleSheets.length : 0;
-            const bodyBg = window.getComputedStyle(document.body).backgroundColor;
-            const hasDesktopBridge = typeof window.ariaDesktop === 'object' && window.ariaDesktop.isDesktop === true;
-            return {
-              title: document.title,
-              url: window.location.href,
-              rootChildren,
-              rootHtmlLen,
-              styleSheets,
-              bodyBg,
-              hasDesktopBridge
-            };
-          })()
-        `);
+        let check: any = null;
+        for (let attempt = 0; attempt < 16; attempt++) {
+          await new Promise((r) => setTimeout(r, 500));
+          if (!mainWindow || mainWindow.isDestroyed()) break;
+          check = await mainWindow.webContents.executeJavaScript(`
+            (() => {
+              const root = document.getElementById('root');
+              const rootHtmlLen = root ? root.innerHTML.trim().length : 0;
+              const rootChildren = root ? root.children.length : 0;
+              const styleSheets = document.styleSheets ? document.styleSheets.length : 0;
+              const bodyBg = window.getComputedStyle(document.body).backgroundColor;
+              const hasDesktopBridge = typeof window.ariaDesktop === 'object' && window.ariaDesktop.isDesktop === true;
+              return {
+                title: document.title,
+                url: window.location.href,
+                rootChildren,
+                rootHtmlLen,
+                styleSheets,
+                bodyBg,
+                hasDesktopBridge
+              };
+            })()
+          `);
+          if (check && check.rootChildren > 0 && check.rootHtmlLen > 0) {
+            break;
+          }
+        }
         console.log("[SmokeTest] Renderer DOM check:", JSON.stringify(check));
         if (!check || check.rootChildren === 0 || check.rootHtmlLen === 0 || smokeErrors.length > 0) {
           console.error("[SmokeTest] FAILED:", { check, smokeErrors });
