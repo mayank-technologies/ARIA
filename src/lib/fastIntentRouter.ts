@@ -650,6 +650,46 @@ export function classifyFastIntent(rawText: string, customWakeWord?: string): Fa
     };
   }
 
+  // YouTube quick search / play (English & Hinglish)
+  const ytSearchMatch = cleaned.match(/^(?:search\s+(?:on\s+)?youtube\s+(?:for\s+)?|youtube\s+(?:pe|par|per|mein|me)\s+|play\s+)(.+?)(?:\s+(?:on\s+youtube|youtube\s+(?:pe|par|per)|chalao|bajao|sunao|song|video))?$/i);
+  if (ytSearchMatch && /\b(youtube|chalao|bajao|sunao)\b/i.test(cleaned)) {
+    const query = ytSearchMatch[1].replace(/\b(search|play|on youtube|youtube|chalao|bajao|sunao)\b/gi, "").trim();
+    if (query) {
+      const isAriaBrowser = /\b(in\s+(?:aria|internal|built[- ]?in)\s+browser|inside\s+aria)\b/i.test(cleaned);
+      return {
+        intent: "OPEN_URL",
+        isDeterministic: true,
+        action: "search_youtube",
+        toolName: "searchYouTube",
+        toolArgs: { query, inAriaBrowser: isAriaBrowser, browserTarget: isAriaBrowser ? "internal" : "external" },
+        spokenResponse: isHindi ? `YouTube par "${query}" chala rahi hoon!` : `Playing ${query} on YouTube.`,
+        targetName: `YouTube: ${query}`,
+        rawQuery: rawText,
+        cleanedQuery: cleaned,
+        isHindi
+      };
+    }
+  }
+
+  // Google quick web search (English & Hinglish)
+  const webSearchMatch = cleaned.match(/^(?:search(?:\s+google)?\s+(?:for\s+)?|google\s+(?:pe|par|per|search)\s+)(.+?)(?:\s+(?:search\s+karo|karo))?$/i);
+  if (webSearchMatch && webSearchMatch[1].trim().length > 1) {
+    const query = webSearchMatch[1].trim();
+    const isAriaBrowser = /\b(in\s+(?:aria|internal|built[- ]?in)\s+browser|inside\s+aria)\b/i.test(cleaned);
+    return {
+      intent: "OPEN_URL",
+      isDeterministic: true,
+      action: "search_web",
+      toolName: "searchWeb",
+      toolArgs: { query, inAriaBrowser: isAriaBrowser, browserTarget: isAriaBrowser ? "internal" : "external" },
+      spokenResponse: isHindi ? `Google par "${query}" search kar rahi hoon!` : `Searching for ${query}.`,
+      targetName: `Search: ${query}`,
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
   // Time query
   if (/\b(what\s+time\s+is\s+it|current\s+time|time\s+kya\s+hua|time\s+batao|samay\s+kya\s+hai)\b/i.test(cleaned)) {
     return {
@@ -660,6 +700,22 @@ export function classifyFastIntent(rawText: string, customWakeWord?: string): Fa
       toolArgs: {},
       spokenResponse: isHindi ? "Samay dekh rahi hoon!" : "Checking current time.",
       targetName: "Current Time",
+      rawQuery: rawText,
+      cleanedQuery: cleaned,
+      isHindi
+    };
+  }
+
+  // Weather query
+  if (/\b(weather|mausam|temperature|barish|forecast)\b/i.test(cleaned) && cleaned.split(/\s+/).length <= 7) {
+    return {
+      intent: "GET_WEATHER",
+      isDeterministic: true,
+      action: "get_weather",
+      toolName: "getWeather",
+      toolArgs: {},
+      spokenResponse: isHindi ? "Mausam ki jaankari dekh rahi hoon!" : "Checking the weather.",
+      targetName: "Weather",
       rawQuery: rawText,
       cleanedQuery: cleaned,
       isHindi

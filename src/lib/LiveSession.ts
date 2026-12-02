@@ -62,6 +62,7 @@ export class LiveSession {
     
     this.isConnecting = true;
     this.hasFatalConfigError = false;
+    this.player?.warmup();
     useMiraStore.getState().setStatus("connecting");
     useMiraStore.getState().setError(null);
     useMiraStore.getState().clearTranscripts();
@@ -252,19 +253,33 @@ export class LiveSession {
 
       latencyProfiler.markActionCompleted(fastIntent.action, true);
 
-      // 3. TTS Confirmation Phase (Parallel audio output)
+      // 3. Interrupt any prior cloud playback and fire instant TTS confirmation
+      this.player?.interrupt();
       store.setMiraTranscript(fastIntent.spokenResponse);
       fastTTS.speak(fastIntent.spokenResponse, { isHindi: fastIntent.isHindi });
 
       // 4. Generate Latency Report
       const report = latencyProfiler.endSession();
       store.setLatencyReport(report);
-    } else {
-      // 🤖 COMPLEX REQUEST OR CONVERSATION -> Forward to server AI Action Planner / Gemini Live
-      latencyProfiler.markIntentDetected(fastIntent?.intent || "CONVERSATION", false);
+    } else if (fastIntent?.intent === "COMPLEX_ACTION_PLAN") {
+      // Multi-step command -> trigger deterministic server action planner right away
+      latencyProfiler.markIntentDetected(fastIntent.intent, false);
       store.setStatus("thinking");
-      
+
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({
+          type: "text",
+          text: rawText,
+          isFastStt: true,
+          timestamp: Date.now()
+        }));
+      }
+    } else {
+      // General conversation: 16kHz PCM audio is already streaming to Gemini Live.
+      // Avoid sending a delayed duplicate text turn unless mic streaming is blocked/muted.
+      latencyProfiler.markIntentDetected("CONVERSATION", false);
+      if ((store.isMicDenied || store.isMuted) && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        store.setStatus("thinking");
         this.ws.send(JSON.stringify({
           type: "text",
           text: rawText,
@@ -449,6 +464,9 @@ export class LiveSession {
         if (msg.spokenSummary) {
           store.setMiraTranscript(msg.spokenSummary);
         }
+        break;
+
+      case "fastCommandCompleted":
         break;
 
       case "status":

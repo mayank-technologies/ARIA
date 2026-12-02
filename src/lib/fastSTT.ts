@@ -91,12 +91,12 @@ class FastSTTEngine {
             }
           }
 
-          // Adaptive silence detector: shorter 420ms endpoint for short commands, 700ms for longer sentences
+          // Tightened adaptive silence detector for ultra-fast command dispatch
           if (this.silenceTimer) {
             clearTimeout(this.silenceTimer);
           }
           const wordCount = currentText.split(/\s+/).length;
-          const silenceDelay = finalStr ? 320 : wordCount > 6 ? 700 : 450;
+          const silenceDelay = finalStr ? 180 : wordCount > 6 ? 480 : 280;
 
           this.silenceTimer = setTimeout(() => {
             this.handleSpeechEndpoint(currentText);
@@ -105,17 +105,26 @@ class FastSTTEngine {
       };
 
       this.recognition.onerror = (event: any) => {
-        // Silently ignore "no-speech" or "aborted"
-        if (event.error !== "no-speech" && event.error !== "aborted") {
-          console.warn("[FastSTT] Recognition error:", event.error);
-          if (this.callbacks.onError) {
-            this.callbacks.onError(event.error);
-          }
+        const errCode = event?.error;
+        // Silently ignore benign idle/abort notices
+        if (errCode === "no-speech" || errCode === "aborted") {
+          return;
+        }
+        // In Electron or restricted networks where Web Speech fails, degrade gracefully to Gemini Live PCM stream
+        if (errCode === "network" || errCode === "not-allowed" || errCode === "service-not-allowed") {
+          console.warn(`[FastSTT] Browser Web Speech unavailable (${errCode}); relying directly on Gemini Live audio.`);
+          this.isSupported = false;
+          this.isListening = false;
+          return;
+        }
+        console.warn("[FastSTT] Recognition error:", errCode);
+        if (this.callbacks.onError) {
+          this.callbacks.onError(errCode);
         }
       };
 
       this.recognition.onend = () => {
-        if (this.isListening) {
+        if (this.isListening && this.isSupported) {
           // Restart immediately to keep continuous low-latency channel alive
           try {
             this.recognition.start();

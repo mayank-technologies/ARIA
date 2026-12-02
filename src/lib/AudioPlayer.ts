@@ -50,7 +50,21 @@ export class AudioPlayer {
       });
       
       this.startAnalyserAnimation();
-      console.log("[AudioPlayer] Intialized Web Audio context and speaker nodes at 24kHz");
+      console.log("[AudioPlayer] Initialized Web Audio context and speaker nodes at 24kHz");
+    }
+  }
+
+  /**
+   * Pre-warm and resume 24kHz AudioContext on connect click so first audio chunk plays with zero startup delay
+   */
+  warmup() {
+    try {
+      this.init();
+      if (this.audioContext && this.audioContext.state === "suspended") {
+        this.audioContext.resume().catch(() => {});
+      }
+    } catch {
+      // Non-fatal
     }
   }
 
@@ -59,15 +73,13 @@ export class AudioPlayer {
    */
   private base64ToAudioBuffer(base64: string): AudioBuffer {
     const raw = atob(base64);
-    const numSamples = raw.length / 2;
+    const numSamples = raw.length >> 1;
     const float32 = new Float32Array(numSamples);
-    
-    for (let i = 0; i < numSamples; i++) {
-      const byte1 = raw.charCodeAt(i * 2);
-      const byte2 = raw.charCodeAt(i * 2 + 1);
-      let val = byte1 | (byte2 << 8);
-      if (val & 0x8000) val |= ~0xffff; // sign extension for 16-bit little-endian PCM
-      float32[i] = val / 32768.0; // Normalize Int16 to [-1.0, 1.0]
+
+    for (let i = 0, idx = 0; i < numSamples; i++, idx += 2) {
+      let val = raw.charCodeAt(idx) | (raw.charCodeAt(idx + 1) << 8);
+      if (val & 0x8000) val -= 0x10000;
+      float32[i] = val / 32768.0;
     }
 
     const ctx = this.audioContext!;

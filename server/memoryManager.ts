@@ -7,7 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 export type MemoryCategory =
   | "fact"
@@ -443,7 +443,10 @@ export async function autoExtractMemories(
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
     const existing = recallNotes({ limit: 15 })
       .map((m) => `${m.key}: ${m.content}`)
       .join("\n");
@@ -454,7 +457,7 @@ export async function autoExtractMemories(
       config: {
         responseMimeType: "application/json",
         responseSchema: MEMORY_EXTRACTION_SCHEMA,
-        temperature: 0.1,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 

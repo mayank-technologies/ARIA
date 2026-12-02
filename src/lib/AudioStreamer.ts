@@ -5,6 +5,7 @@ export class AudioStreamer {
   private mediaStream: MediaStream | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private processorNode: ScriptProcessorNode | null = null;
+  private zeroGainNode: GainNode | null = null;
   private onAudioChunkCallback: ((base64Data: string) => void) | null = null;
   private onSpeechDetectedCallback: ((rms: number) => void) | null = null;
 
@@ -38,6 +39,10 @@ export class AudioStreamer {
    */
   async start() {
     try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Microphone capture API unavailable in this environment.");
+      }
+
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -49,9 +54,15 @@ export class AudioStreamer {
       this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({
         sampleRate: 16000,
       });
+      if (this.audioContext.state === "suspended") {
+        await this.audioContext.resume().catch(() => {});
+      }
 
       this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
       this.processorNode = this.audioContext.createScriptProcessor(512, 1, 1);
+      // Zero-gain sink keeps ScriptProcessor ticking without echoing mic audio into local speakers
+      this.zeroGainNode = this.audioContext.createGain();
+      this.zeroGainNode.gain.value = 0;
       this.recalibrate();
 
       this.processorNode.onaudioprocess = (e) => {
@@ -70,13 +81,13 @@ export class AudioStreamer {
         }
         const rms = Math.sqrt(sum / inputChannel.length);
 
-        // Adaptive noise floor calibration (~45 frames ≈ 1.4s baseline)
+        // Fast adaptive noise floor calibration (12 frames ≈ 380ms baseline)
         if (this.isCalibrating) {
           this.calibrationSamples.push(rms);
-          if (this.calibrationSamples.length >= 45) {
+          if (this.calibrationSamples.length >= 12) {
             const sorted = [...this.calibrationSamples].sort((a, b) => a - b);
             const median = sorted[Math.floor(sorted.length * 0.6)];
-            this.noiseFloor = Math.max(0.008, Math.min(0.08, median * 1.15));
+            this.noiseFloor = Math.max(0.008, Math.min(0.075, median * 1.15));
             this.isCalibrating = false;
             store.setVoiceTelemetry({ micCalibrating: false, noiseFloor: this.noiseFloor });
           }
@@ -85,7 +96,7 @@ export class AudioStreamer {
           this.noiseFloor = this.noiseFloor * 0.985 + Math.max(0.008, rms) * 0.015;
         }
 
-        const speechThreshold = Math.max(0.024, this.noiseFloor * 2.8);
+        const speechThreshold = Math.max(0.022, this.noiseFloor * 2.6);
         const isSpeechFrame = rms > speechThreshold;
 
         if (isSpeechFrame) {
@@ -102,9 +113,9 @@ export class AudioStreamer {
         // Sustained speech onset while assistant is speaking -> trigger natural barge-in
         const now = Date.now();
         if (
-          this.consecutiveSpeechFrames >= 3 &&
+          this.consecutiveSpeechFrames >= 2 &&
           this.onSpeechDetectedCallback &&
-          now - this.lastBargeInSentAt > 450
+          now - this.lastBargeInSentAt > 350
         ) {
           this.lastBargeInSentAt = now;
           this.onSpeechDetectedCallback(rms);
@@ -121,9 +132,10 @@ export class AudioStreamer {
       };
 
       this.sourceNode.connect(this.processorNode);
-      this.processorNode.connect(this.audioContext.destination);
+      this.processorNode.connect(this.zeroGainNode);
+      this.zeroGainNode.connect(this.audioContext.destination);
 
-      console.log("[AudioStreamer] Microphone streaming capture started at 16kHz with adaptive calibration");
+      console.log("[AudioStreamer] Microphone streaming capture started at 16kHz (zero-gain isolated)");
     } catch (err) {
       console.error("[AudioStreamer] Failed to start microphone capture:", err);
       throw err;
@@ -138,6 +150,10 @@ export class AudioStreamer {
       this.processorNode.disconnect();
       this.processorNode.onaudioprocess = null;
       this.processorNode = null;
+    }
+    if (this.zeroGainNode) {
+      this.zeroGainNode.disconnect();
+      this.zeroGainNode = null;
     }
     if (this.sourceNode) {
       this.sourceNode.disconnect();

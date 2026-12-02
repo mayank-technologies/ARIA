@@ -2283,7 +2283,12 @@ let isActionPlanRunning = false;
 let activeActionPlanId: string | null = null;
 let lastActionPlanStartTime = 0;
 
-async function executeActionPlan(plan: ActionPlan, clientWs: any, liveSession: any) {
+async function executeActionPlan(
+  plan: ActionPlan,
+  clientWs: any,
+  liveSession: any,
+  options: { skipSpeechInject?: boolean } = {}
+) {
   const now = Date.now();
   if (isActionPlanRunning) {
     console.log(`[ARIA BROWSER] Action plan execution in progress (${activeActionPlanId}). Ignoring concurrent plan: "${plan.title}"`);
@@ -2424,10 +2429,7 @@ async function executeActionPlan(plan: ActionPlan, clientWs: any, liveSession: a
           }));
           stepSuccess = true;
         } else if (step.toolName === "waitForResults") {
-          await new Promise(r => setTimeout(r, 60));
           console.log(`[ARIA BROWSER] Step 3: Search results loaded for query: "${step.toolArgs.query}"`);
-          console.log(`[ARIA ACTION]`);
-          console.log(`Search results detected: Search results loaded for "${step.toolArgs.query}"`);
           clientWs.send(JSON.stringify({
             type: "youtubeStateUpdate",
             status: "results_ready",
@@ -2477,10 +2479,7 @@ async function executeActionPlan(plan: ActionPlan, clientWs: any, liveSession: a
           }));
           stepSuccess = true;
         } else if (step.toolName === "waitForPlayer") {
-          await new Promise(r => setTimeout(r, 60));
           console.log(`[ARIA BROWSER] Step 6: Video player ready (ID: ${step.toolArgs.videoId})`);
-          console.log(`[ARIA ACTION]`);
-          console.log(`Player detected: YouTube player loaded for ${step.toolArgs.videoId}`);
           clientWs.send(JSON.stringify({
             type: "youtubeStateUpdate",
             status: "player_ready",
@@ -2570,11 +2569,6 @@ async function executeActionPlan(plan: ActionPlan, clientWs: any, liveSession: a
         result: responseContent,
         error: stepSuccess ? undefined : (responseContent.error || "Failed")
       }));
-
-      // Visually smooth delay between steps
-      if (i < plan.steps.length - 1) {
-        await new Promise(r => setTimeout(r, 350));
-      }
     }
 
     plan.status = allSucceeded ? "completed" : "failed";
@@ -2593,10 +2587,10 @@ async function executeActionPlan(plan: ActionPlan, clientWs: any, liveSession: a
       text: plan.spokenSummary
     }));
 
-    if (liveSession) {
+    if (liveSession && !options.skipSpeechInject) {
       try {
         liveSession.sendRealtimeInput({
-          text: `[Multi-Step Action Complete] You have just executed all steps for: "${plan.title}". Immediately respond out loud to the user now with exact phrase: "${plan.spokenSummary}"`
+          text: `[Multi-Step Action Complete] Done: "${plan.title}". Reply briefly: "${plan.spokenSummary}"`
         });
       } catch (e) {
         console.warn("[Action Plan Speech] Unable to send summary to liveSession:", e);
@@ -2661,49 +2655,22 @@ wss.on("connection", async (clientWs, req) => {
   try {
     console.log("[Server WS] Connecting to Gemini Live API...");
 
-    const memoriesContext = formatRelevantMemoryContext(undefined, 14);
+    const memoriesContext = formatRelevantMemoryContext(undefined, 8);
     const activePersona = getActivePersona();
 
     liveSession = await ai.live.connect({
-      model: "gemini-3.1-flash-live-preview",
+      model: "gemini-3.8-live",
       config: {
         responseModalities: [Modality.AUDIO],
         speechConfig: {
           voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } },
         },
         systemInstruction: `${activePersona.systemInstruction}
-ACTIVE PERSONA: ${activePersona.name} (${activePersona.role} — Tone: ${activePersona.tone}).
-
-WAKE WORD & VOICE TRIGGER CONFIGURATION:
-- Your active voice trigger phrase / wake word configured by the user is: "${activeWakeWord}".
-- Once the voice session is active, maintain natural continuous conversation without requiring the user to repeat "${activeWakeWord}" before every sentence.
-- If the user interrupts you while speaking (Barge-In), stop smoothly and address their new utterance immediately!
-
-TARGET VOICE CHARACTERISTICS & SPEECH STYLE:
-- Pitch & Tone: Adopt a soft, clear, warm, natural delivery aligned with your active persona.
-- Language Fluency: You are fully bilingual and fluently speak Hindi, Hinglish, and English! Always respond in the EXACT same language used by the user.
-- Style: You are communicating via live audio. Keep spoken turns concise, responsive, and conversational.
-
-APPLICATION & WEBSITE LAUNCHING INTENT (DEFAULT SYSTEM BROWSER):
-- Standard Requests ("Open YouTube", "Open Chrome and search X", "Open Notepad and write X", "Create a folder named X"):
-  Immediately call the corresponding tool ('openWebsite', 'pilot_command', 'controlSystem', 'openApplication', or 'searchWeb') AND speak a short confirmation.
-- Explicit "Inside ARIA" Requests ("Open YouTube in ARIA browser", "Open this website inside ARIA"):
-  Set 'inAriaBrowser: true' ONLY when user explicitly asks to open/browse inside ARIA.
-
-TEMPERATURE & WEATHER MANDATE:
-- All temperatures MUST strictly be reported in Celsius (°C) and wind speeds in km/h.
-- Never fabricate calendar events, files, emails, or hardware telemetry; report unavailable sensors honestly.
-
-MEMORY & BRIEFING MANDATE:
-- Use 'remember_note' (with category fact/preference/project/goal/habit/note), 'recall_notes', 'forget_note', 'what_do_you_know_about_me', 'forget_about_me', and 'set_auto_memory' when managing personal memories.
-- Use 'create_reminder' for persistent one-time or recurring reminders, and 'get_morning_briefing' when the user asks for their daily/morning briefing.
-- Use 'get_system_vitals', 'control_media', and 'set_brightness' for hardware diagnostics and media/display controls.
-- Use 'start_research_workflow' to research a topic and compile real downloadable PDF, PPTX, or DOCX files.
-- Use 'switch_persona' to change your operating persona on request.
-
-Here is what you currently remember about the user:
-${memoriesContext}
-`,
+Persona: ${activePersona.name} (${activePersona.role}, ${activePersona.tone}). Trigger: "${activeWakeWord}" (continuous conversation once active; stop immediately on barge-in).
+Speed & Tone: Reply ultra-fast and compactly in 1-2 short natural sentences unless detail is explicitly asked. Match user language (Hindi, Hinglish, or English). Report temperatures in °C and wind in km/h. Never fabricate unavailable data.
+Actions: Call matching tools directly with zero filler preamble. Default websites/apps open in system browser unless user explicitly says "inside ARIA".
+User Memories:
+${memoriesContext}`,
         // Transcriptions for real-time captions
         outputAudioTranscription: {},
         inputAudioTranscription: {},
@@ -2818,70 +2785,24 @@ ${memoriesContext}
               },
               {
                 name: "openApplication",
-                description: "Launches an in-app utility screen. Allowed apps: 'calculator', 'notes', 'clock', 'weather', 'music', 'memory', 'screen_share', 'browser'.",
+                description: "Opens an in-app ARIA utility ('calculator', 'notes', 'clock', 'weather', 'music', 'memory', 'screen_share', 'browser').",
                 parameters: {
                   type: Type.OBJECT,
                   properties: {
-                    appName: {
-                      type: Type.STRING,
-                      description: "The utility name. Must be one of: 'calculator', 'notes', 'clock', 'weather', 'music', 'memory', 'screen_share', 'browser'"
-                    }
+                    appName: { type: Type.STRING }
                   },
                   required: ["appName"]
                 }
               },
               {
                 name: "copyToClipboard",
-                description: "Copies the provided text message directly to user's copy-paste clipboard.",
+                description: "Copies text to the user's clipboard.",
                 parameters: {
                   type: Type.OBJECT,
                   properties: {
-                    text: {
-                      type: Type.STRING,
-                      description: "The absolute text details to copy."
-                    }
+                    text: { type: Type.STRING }
                   },
                   required: ["text"]
-                }
-              },
-              {
-                name: "saveMemory",
-                description: "Stores or updates a long-term memory about the user (e.g. name, age, goals, hobbies, pets, preferences). Call this automatically when the user shares any personal fact about themselves, or asks you to remember it.",
-                parameters: {
-                  type: Type.OBJECT,
-                  properties: {
-                    key: {
-                      type: Type.STRING,
-                      description: "The identifier/topic of the memory, e.g. 'favorite_game', 'user_name', 'pet_dog'."
-                    },
-                    content: {
-                      type: Type.STRING,
-                      description: "The detailed content of the memory, e.g. 'Likes playing Cyberpunk 2077 on weekends'."
-                    }
-                  },
-                  required: ["key", "content"]
-                }
-              },
-              {
-                name: "deleteMemory",
-                description: "Deletes a specific long-term memory from the user's profiling records when requested to forget.",
-                parameters: {
-                  type: Type.OBJECT,
-                  properties: {
-                    key: {
-                      type: Type.STRING,
-                      description: "The exact key/identifier of the memory to forget, e.g. 'pet_dog'."
-                    }
-                  },
-                  required: ["key"]
-                }
-              },
-              {
-                name: "getMemories",
-                description: "Explicitly retrieves all long-term memories currently stored in the memory database.",
-                parameters: {
-                  type: Type.OBJECT,
-                  properties: {}
                 }
               },
               {
@@ -3198,20 +3119,26 @@ ${memoriesContext}
             }
           }
 
-          // Real-time voice captions: User transcript
-          const inputTranscript = (message as any).inputAudioTranscription?.transcript || (message as any).inputAudioTranscription?.text;
+          // Real-time voice captions: User transcript (Live API uses serverContent.inputTranscription)
+          const inputTranscript =
+            (message.serverContent as any)?.inputTranscription?.text ||
+            (message.serverContent as any)?.inputTranscription?.transcript ||
+            (message as any).inputAudioTranscription?.transcript ||
+            (message as any).inputAudioTranscription?.text;
           if (inputTranscript) {
             lastUserSpeechTime = Date.now();
             firstAudioChunkLogged = false;
             console.log(`[STT Pipeline] STT transcript result: "${inputTranscript}"`);
             clientWs.send(JSON.stringify({ type: "inputTranscript", text: inputTranscript }));
 
-            // Background auto-memory extraction when enabled
-            void autoExtractMemories(inputTranscript, apiKey).then(saved => {
-              if (saved.length > 0) {
-                broadcastWsEvent({ type: "memoriesUpdated", memories: readMemories().filter(m => !m.superseded) });
-              }
-            });
+            // Background auto-memory extraction deferred off the hot voice/command path
+            setTimeout(() => {
+              void autoExtractMemories(inputTranscript, apiKey).then(saved => {
+                if (saved.length > 0) {
+                  broadcastWsEvent({ type: "memoriesUpdated", memories: readMemories().filter(m => !m.superseded) });
+                }
+              }).catch(() => {});
+            }, 150);
 
             // 0. Check for pending power action verbal confirmation/cancellation
             if (activePowerConfirmation && Date.now() - activePowerConfirmation.timestamp < 60000) {
@@ -3262,14 +3189,16 @@ ${memoriesContext}
                   lastExecutedTime = now;
                   executeCommandIntent(intent, clientWs, liveSession);
                 }
-              } else {
-                console.log(`[Intent Detection] Speech transcript: "${inputTranscript}" -> General Conversation (Forwarding to Gemini)`);
               }
             }
           }
 
-          // Real-time voice captions: Model transcript
-          const outputTranscript = (message as any).outputAudioTranscription?.transcript || (message as any).outputAudioTranscription?.text;
+          // Real-time voice captions: Model transcript (Live API uses serverContent.outputTranscription)
+          const outputTranscript =
+            (message.serverContent as any)?.outputTranscription?.text ||
+            (message.serverContent as any)?.outputTranscription?.transcript ||
+            (message as any).outputAudioTranscription?.transcript ||
+            (message as any).outputAudioTranscription?.text;
           if (outputTranscript) {
             clientWs.send(JSON.stringify({ type: "outputTranscript", text: outputTranscript }));
           }
@@ -3442,23 +3371,10 @@ ${memoriesContext}
 
                   if (isPlayIntent) {
                     const plan = createYouTubePlayPlan(`search YouTube for ${query} and play it`, query, { isExplicitAria: inAria });
-                    const planResult = await executeActionPlan(plan, clientWs, liveSession);
+                    await executeActionPlan(plan, clientWs, liveSession, { skipSpeechInject: true });
                     responseContent = { status: "success", action: "play_youtube", query, message: plan.spokenSummary };
                   } else {
-                    console.log(`[ARIA ACTION]`);
-                    console.log(`Detected command: search YouTube for ${query}`);
-                    console.log(`[ARIA ACTION]`);
-                    console.log(`Target: YouTube Search`);
-                    console.log(`[ARIA ACTION]`);
-                    console.log(`Browser: ${inAria ? "internal" : "external"}`);
-                    console.log(`[ARIA ACTION]`);
-                    console.log(`YouTube opened: https://www.youtube.com`);
-                    console.log(`[ARIA ACTION]`);
-                    console.log(`Search started: ${query}`);
-                    
                     responseContent = await searchYouTube(query, inAria, inAria ? "internal" : "external");
-                    console.log(`[ARIA ACTION]`);
-                    console.log(`Search results detected: Search results loaded for "${query}"`);
                     clientWs.send(JSON.stringify({
                       type: "youtubeStateUpdate",
                       status: "searching",
@@ -3469,7 +3385,7 @@ ${memoriesContext}
                   const query = (args as any).query || (args as any).title || "Haryanvi chill song";
                   const inAria = Boolean((args as any).inAriaBrowser || (args as any).inMiraBrowser);
                   const plan = createYouTubePlayPlan(`open YouTube and play ${query}`, query, { isExplicitAria: inAria });
-                  const planResult = await executeActionPlan(plan, clientWs, liveSession);
+                  await executeActionPlan(plan, clientWs, liveSession, { skipSpeechInject: true });
                   responseContent = { status: "success", action: "play_youtube", query, message: plan.spokenSummary };
                 } else if (name === "controlYouTube") {
                   const action = (args as any).action || "resume";
@@ -3679,6 +3595,10 @@ Please naturally follow this application/tab, understand the user's workflow, an
               await handlePowerCommandIntent(powerIntent, clientWs, liveSession);
             } else if (intent.toolName === "openWebsite") {
               await openWebsite(intent.toolArgs.url, intent.toolArgs.inAriaBrowser, intent.toolArgs.browserTarget);
+            } else if (intent.toolName === "searchYouTube") {
+              await searchYouTube(intent.toolArgs.query, intent.toolArgs.inAriaBrowser, intent.toolArgs.browserTarget);
+            } else if (intent.toolName === "searchWeb") {
+              await searchWeb(intent.toolArgs.query);
             } else if (intent.toolName === "openApplication") {
               await handleControlSystem("launch_app", { appName: intent.toolArgs.appName }, clientWs);
             } else if (intent.toolName === "controlSystem") {

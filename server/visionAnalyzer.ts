@@ -6,7 +6,7 @@
  * and explicit user-initiated camera scene/presence inspection.
  */
 
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 export interface DetectedUiElement {
   label: string;
@@ -83,7 +83,10 @@ export async function analyzeVisualFrame(params: {
     throw new Error("Image data is empty.");
   }
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
   const focusPrompt =
     params.mode === "camera"
       ? `Analyze this user-authorized live camera frame. Describe the visible scene, objects, and whether a person is present in frame. ${params.prompt || ""}`
@@ -103,7 +106,7 @@ export async function analyzeVisualFrame(params: {
     config: {
       responseMimeType: "application/json",
       responseSchema: VISION_SCHEMA,
-      temperature: 0.15,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     },
   });
 
